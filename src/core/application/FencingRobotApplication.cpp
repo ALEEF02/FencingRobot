@@ -93,7 +93,7 @@ bool FencingRobotApplication::saveDrill(const domain::Drill& drill) {
 		const double end = start + movement->duration_seconds;
 		for (std::size_t j = 0; j < i; ++j) {
 			const auto& other = drill.motion_steps[j];
-			const auto& otherMovement = data_.findMovement(step.movement_id);
+			const auto& otherMovement = data_.findMovement(other.movement_id);
 			const double other_end = other.start_time_seconds + otherMovement->duration_seconds;
 			if (start < other_end && other.start_time_seconds < end)
 				return reject("Motion steps cannot overlap");
