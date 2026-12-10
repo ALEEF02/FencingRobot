@@ -7,6 +7,7 @@
 #include "core/ports/driving/ForDrillOperation.hpp"
 #include "core/ports/driven/ForCalibratingMotionHardware.hpp"
 #include "core/ports/driven/ForEnteringSafePowerState.hpp"
+#include "core/ports/driven/ForPersistingRobotData.hpp"
 #include "core/ports/driven/ForReadingHardwareHealth.hpp"
 #include "core/ports/driven/ForReadingPowerState.hpp"
 #include <string>
@@ -29,11 +30,16 @@ class FencingRobotApplication final :
                 ports::driven::ForPersistingRobotData& data,
                 ports::driven::ForReadingPowerState& power,
                 ports::driven::ForReadingHardwareHealth& health,
-                ports::driven::ForEnteringSafePowerState& safe_power);
+                ports::driven::ForEnteringSafePowerState& safe_power,
+                MotionOrchestrator::Now now = std::chrono::steady_clock::now);
 
             // ForManagingDrills
             std::vector<domain::Drill> listDrills() const override;
             std::vector<domain::MovementDefinition> listMovements() const override;
+            std::string validateStep(const domain::Drill&, const domain::MotionStep&,
+                                     std::optional<std::size_t> replacing = {}) const override;
+            std::string validateStep(const domain::Drill&, const domain::PositioningStep&,
+                                     std::optional<std::size_t> replacing = {}) const override;
             bool saveDrill(const domain::Drill& drill) override;
 
             // ForDrillOperation
@@ -64,6 +70,8 @@ class FencingRobotApplication final :
         private:
             bool isIdleForManualControl() const;
             bool reject(std::string reason);
+            std::string validateDrill(const domain::Drill& drill) const;
+            std::vector<domain::MovementDefinition> movements_;
 
             ports::driven::ForExecutingRobotMotion& motion_;
             ports::driven::ForCalibratingMotionHardware& calibration_;

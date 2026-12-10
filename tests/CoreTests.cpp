@@ -8,7 +8,8 @@
 #include <cstdlib>
 #include <chrono>
 #include <iostream>
-#include <thread>
+#include <algorithm>
+#include <cmath>
 
 #define CHECK(expr) do { if (!(expr)) { \
     std::cerr << "FAIL: " << #expr << " at line " << __LINE__ << "\n"; \
@@ -17,7 +18,9 @@
 
 int main() {
     using namespace fencing;
-    adapters::SimulatedMotionAdapter motion;
+    using namespace std::chrono_literals;
+    std::chrono::steady_clock::time_point host_time{}, playback_time{};
+    adapters::SimulatedMotionAdapter motion([&] { return playback_time; });
     adapters::SimulatedCalibrationAdapter calibration;
     adapters::InMemoryRobotDataAdapter data;
     adapters::DemoPowerAdapter power;
@@ -25,31 +28,87 @@ int main() {
     adapters::DemoSafePowerAdapter safe;
     CHECK(data.listMovements().empty());
     CHECK(!data.findDrill("sample"));
-    application::FencingRobotApplication app(motion, calibration, data, power, health, safe);
-    CHECK(app.listMovements().size() == 7);
+    // Keep timing scenarios independent of the installation's seven motion policies.
+    CHECK(data.saveMovement({.id = "timing_fixture", .display_name = "Timing fixture",
+                             .duration_seconds = 1.5, .minimum_duration_seconds = 0.75,
+                             .maximum_duration_seconds = 3.0}));
+    application::FencingRobotApplication app(motion, calibration, data, power, health, safe, [&] { return host_time; });
+    const auto advance = [&](auto host, auto playback) {
+        host_time += host;
+        playback_time += playback;
+        app.tick();
+    };
+    CHECK(std::ranges::count(app.listMovements(), true, &domain::MovementDefinition::built_in) == 7);
     CHECK(data.findDrill("sample")->motion_steps.size() == 4);
 
     CHECK(!app.startDrill("sample") && "Unknown handedness/uncalibrated: fail closed");
     CHECK(app.configureHandedness(domain::Handedness::Right));
     CHECK(app.calibrateRobot());
+    domain::MotionPlan invalid_plan{};
+    invalid_plan.requested_duration_seconds = -1.0;
+    CHECK(!motion.checkTiming({invalid_plan}).empty());
     const domain::Drill short_drill{
-        .id = "short_test",
-        .name = "Short timed test",
-        .motion_steps = {{"cut_3", 0.0}},
-        .positioning_steps = {{0.0, 0.1, 0.1}},
+        .id = "short_test", .name = "Independent lanes",
+        .motion_steps = {{"timing_fixture", 0.0, 0.75}, {"timing_fixture", 0.75, 1.25}},
+        .positioning_steps = {{0.0, 0.1, 2.5}},
     };
+    const auto catalog = app.listMovements();
+    for (const auto& def : catalog) {
+        CHECK(def.minimum_duration_seconds > 0 && def.minimum_duration_seconds <= def.duration_seconds);
+        CHECK(def.duration_seconds <= def.maximum_duration_seconds);
+    }
+    auto invalid = short_drill;
+    invalid.motion_steps[0].duration_seconds = 0.5;
+    CHECK(!app.saveDrill(invalid));
+    invalid.motion_steps[0].duration_seconds = 0.8;
+    CHECK(!app.saveDrill(invalid)); // same-lane overlap
+    invalid.motion_steps[0].duration_seconds = 3.1;
+    CHECK(!app.saveDrill(invalid));
     CHECK(app.saveDrill(short_drill));
     CHECK(app.startDrill("short_test"));
+    CHECK(!app.requestManualAxialMovement(0.1));
+    advance(750ms, 750ms);
+    CHECK(motion.startedMovements().size() == 2);
+    advance(1250ms, 1250ms);
+    CHECK(app.drillState() == domain::DrillState::Running); // positioning still active
+    CHECK(app.pauseDrill());
+    advance(5s, 5s);
+    CHECK(app.resumeDrill());
+    advance(499ms, 499ms);
     CHECK(app.drillState() == domain::DrillState::Running);
-    CHECK(!app.requestManualAxialMovement(0.1) && "Manual overrides blocked during drill");
-
-    for (int i = 0; i < 300 && app.drillState() == domain::DrillState::Running; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        app.tick();
-    }
+    advance(1ms, 1ms);
     CHECK(app.drillState() == domain::DrillState::Completed);
-    const std::vector<std::string> expected{"cut_3"};
-    CHECK(motion.startedMovements() == expected);
+    CHECK(app.checkRobotStatus().timing_warnings.empty());
+
+    // The backend clock falls behind while the first lane is occupied.
+    CHECK(app.restartDrill());
+    advance(750ms, 600ms);
+    CHECK(motion.startedMovements().size() == 3);
+    advance(150ms, 150ms);
+    CHECK(motion.startedMovements().size() == 4);
+    CHECK(app.checkRobotStatus().timing_warnings.empty());
+    advance(1250ms, 1250ms);
+    advance(500ms, 500ms);
+    CHECK(app.drillState() == domain::DrillState::Completed);
+    const auto report = app.checkRobotStatus();
+    CHECK(report.timing_warnings.size() == 3);
+    const auto& first = report.timing_warnings.front();
+    CHECK(first.step_number == 1 && first.movement_id == "timing_fixture" && first.held_next_step);
+    CHECK(std::abs(first.observed_duration - 0.90) < 1e-6);
+    CHECK(first.backend_duration && std::abs(*first.backend_duration - 0.75) < 1e-6);
+    CHECK(report.timing_warnings[1].step_number == 2);
+    CHECK(report.timing_warnings[2].lane == "Positioning");
+    // The host observes an on-time drill while the backend measures a longer active interval.
+    CHECK(app.restartDrill());
+    advance(750ms, 950ms);
+    advance(1250ms, 1250ms);
+    advance(500ms, 500ms);
+    const auto backend_report = app.checkRobotStatus();
+    CHECK(backend_report.drill_state == domain::DrillState::Completed);
+    CHECK(backend_report.timing_warnings.size() == 2);
+    const auto& slow = backend_report.timing_warnings.front();
+    CHECK(slow.observed_duration == slow.requested_duration);
+    CHECK(slow.backend_duration && std::abs(*slow.backend_duration - 0.95) < 1e-6);
     CHECK(app.requestManualRotation(360.0));
     CHECK(!app.saveMovement({.id="user_move", .display_name="Custom"}));
 

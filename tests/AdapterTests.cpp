@@ -62,7 +62,7 @@ int main() {
         const domain::Drill drill{
             .id = "concurrent",
             .name = "Concurrent lanes",
-            .motion_steps = {{"custom_move", 0.0}, {"cut_3", 2.0}},
+            .motion_steps = {{"custom_move", 0.0, 1.0}, {"cut_3", 2.0, 1.8}},
             .positioning_steps = {{0.0, 0.15, 1.5}, {3.0, -0.1, 2.0}},
         };
         CHECK(data.saveDrill(drill));
@@ -73,7 +73,7 @@ int main() {
 
         auto replacement = drill;
         replacement.name = "Replacement schedule";
-        replacement.motion_steps = {{"custom_move", 0.5}};
+        replacement.motion_steps = {{"custom_move", 0.5, 1.3}};
         replacement.positioning_steps = {{0.25, 0.2, 4.0}};
         CHECK(data.saveDrill(replacement));
         const auto replaced_drill = data.findDrill("concurrent");
@@ -83,7 +83,7 @@ int main() {
 
         auto invalid_update = replacement;
         invalid_update.name = "Should roll back";
-        invalid_update.motion_steps = {{"missing_move", 0.0}};
+        invalid_update.motion_steps = {{"missing_move", 0.0, 1.0}};
         CHECK(!data.saveDrill(invalid_update));
         CHECK(data.findDrill("concurrent")->name == "Replacement schedule");
 
@@ -93,12 +93,37 @@ int main() {
 
     {
         adapters::SqliteRobotDataAdapter reopened(database_path);
+        CHECK(closeEnough(reopened.findDrill("concurrent")->motion_steps[0].duration_seconds, 1.3));
         CHECK(reopened.findMovement("custom_move")->waypoints.size() == 1);
         CHECK(reopened.findDrill("concurrent")->positioning_steps.size() == 1);
         const auto configuration = reopened.loadConfiguration();
         CHECK(configuration.handedness == domain::Handedness::Left);
         CHECK(configuration.calibrated);
         CHECK(reopened.listMovements().size() == 2);
+    }
+
+    // Recreate the v1 motion table on an otherwise valid database.
+    sqlite3* legacy = nullptr;
+    CHECK(sqlite3_open(database_path.string().c_str(), &legacy) == SQLITE_OK);
+    CHECK(sqlite3_exec(legacy, R"sql(
+        ALTER TABLE motion_steps RENAME TO v2_steps;
+        CREATE TABLE motion_steps (
+            drill_id TEXT NOT NULL REFERENCES drills(id) ON DELETE CASCADE,
+            step_index INTEGER NOT NULL, movement_id TEXT NOT NULL REFERENCES movements(id),
+            start_time_seconds REAL NOT NULL, PRIMARY KEY (drill_id, step_index));
+        INSERT INTO motion_steps SELECT drill_id, step_index, movement_id, start_time_seconds FROM v2_steps;
+        DROP TABLE v2_steps;
+        UPDATE movements SET duration_seconds = 2.37 WHERE id = 'custom_move';
+        PRAGMA user_version = 1;
+    )sql", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(legacy);
+    {
+        adapters::SqliteRobotDataAdapter upgraded(database_path);
+        const auto migrated = upgraded.findDrill("concurrent");
+        CHECK(migrated && migrated->motion_steps.size() == 1);
+        CHECK(closeEnough(migrated->motion_steps[0].start_time_seconds, 0.5));
+        CHECK(closeEnough(migrated->motion_steps[0].duration_seconds, 2.37));
+        CHECK(closeEnough(migrated->positioning_steps[0].duration_seconds, 4.0));
     }
 
     const auto future_path = directory / "future.sqlite3";

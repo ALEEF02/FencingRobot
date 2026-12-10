@@ -25,10 +25,11 @@ public:
     LeRobotMotionAdapter(const LeRobotMotionAdapter&) = delete;
     LeRobotMotionAdapter& operator=(const LeRobotMotionAdapter&) = delete;
 
+    std::string checkTiming(const std::vector<domain::MotionPlan>& plans) override;
     bool start(const domain::MotionPlan& plan) override;
     bool start(const domain::PositioningStep& step) override;
-    domain::ExecutionState pollMotion() override;
-    domain::ExecutionState pollPositioning() override;
+    domain::ExecutionFeedback pollMotionFeedback() override;
+    domain::ExecutionFeedback pollPositioningFeedback() override;
     bool pause() override;
     bool resume() override;
     bool cancel() override;

@@ -1,62 +1,76 @@
 #include "adapters/motion/SimulatedMotionAdapter.hpp"
 
+#include <cmath>
+
 namespace fencing::adapters {
+std::string SimulatedMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
+    for (std::size_t i = 0; i < plans.size(); ++i) {
+        const double duration = plans[i].requested_duration_seconds;
+        if (!std::isfinite(duration) || duration <= 0)
+            return "Motion step " + std::to_string(i + 1) + " needs a finite positive duration";
+    }
+    return {};
+}
+
 bool SimulatedMotionAdapter::start(const domain::MotionPlan& plan) {
-    if (motion_.state == domain::ExecutionState::Running || paused_) return false;
+    if (motion_.feedback.state == domain::ExecutionState::Running || paused_) return false;
+    if (!std::isfinite(plan.requested_duration_seconds) || plan.requested_duration_seconds <= 0) return false;
+    motion_.duration_seconds = plan.requested_duration_seconds;
     started_.push_back(plan.blade_movement.id);
-    motion_.state = domain::ExecutionState::Running;
-    motion_.began = std::chrono::steady_clock::now();
+    motion_.feedback = {domain::ExecutionState::Running, {}};
+    motion_.began = now_();
     motion_.elapsed_before_pause = {};
     return true;
 }
 
-bool SimulatedMotionAdapter::start(const domain::PositioningStep&) {
-    if (positioning_.state == domain::ExecutionState::Running || paused_) return false;
-    positioning_.state = domain::ExecutionState::Running;
-    positioning_.began = std::chrono::steady_clock::now();
+bool SimulatedMotionAdapter::start(const domain::PositioningStep& step) {
+    if (positioning_.feedback.state == domain::ExecutionState::Running || paused_) return false;
+    if (!std::isfinite(step.duration_seconds) || step.duration_seconds <= 0) return false;
+    positioning_.duration_seconds = step.duration_seconds;
+    positioning_.feedback = {domain::ExecutionState::Running, {}};
+    positioning_.began = now_();
     positioning_.elapsed_before_pause = {};
     return true;
 }
 
-domain::ExecutionState SimulatedMotionAdapter::poll(Channel& channel) {
-    if (channel.state != domain::ExecutionState::Running || paused_)
-        return channel.state;
-    // Deliberately artificial 40ms movement duration for demo/tests.
-    if (channel.elapsed_before_pause + (std::chrono::steady_clock::now() - channel.began)
-        >= std::chrono::milliseconds(40)) {
-        channel.state = domain::ExecutionState::Succeeded;
+domain::ExecutionFeedback SimulatedMotionAdapter::poll(Channel& channel) {
+    if (channel.feedback.state == domain::ExecutionState::Running && !paused_) {
+        const auto active_time = channel.elapsed_before_pause + (now_() - channel.began);
+        const double seconds = std::chrono::duration<double>(active_time).count();
+        if (seconds >= channel.duration_seconds)
+            channel.feedback = {domain::ExecutionState::Succeeded, seconds};
     }
-    return channel.state;
+    return channel.feedback;
 }
 
-domain::ExecutionState SimulatedMotionAdapter::pollMotion() { return poll(motion_); }
-domain::ExecutionState SimulatedMotionAdapter::pollPositioning() { return poll(positioning_); }
+domain::ExecutionFeedback SimulatedMotionAdapter::pollMotionFeedback() { return poll(motion_); }
+domain::ExecutionFeedback SimulatedMotionAdapter::pollPositioningFeedback() { return poll(positioning_); }
 
 bool SimulatedMotionAdapter::pause() {
-    const bool anything_running = motion_.state == domain::ExecutionState::Running ||
-                                  positioning_.state == domain::ExecutionState::Running;
+    const bool anything_running = motion_.feedback.state == domain::ExecutionState::Running ||
+                                  positioning_.feedback.state == domain::ExecutionState::Running;
     if (!anything_running || paused_) return false;
-    const auto now = std::chrono::steady_clock::now();
-    if (motion_.state == domain::ExecutionState::Running)
+    const auto now = now_();
+    if (motion_.feedback.state == domain::ExecutionState::Running)
         motion_.elapsed_before_pause += now - motion_.began;
-    if (positioning_.state == domain::ExecutionState::Running)
+    if (positioning_.feedback.state == domain::ExecutionState::Running)
         positioning_.elapsed_before_pause += now - positioning_.began;
     paused_ = true;
     return true;
 }
 bool SimulatedMotionAdapter::resume() {
-    const bool anything_running = motion_.state == domain::ExecutionState::Running ||
-                                  positioning_.state == domain::ExecutionState::Running;
+    const bool anything_running = motion_.feedback.state == domain::ExecutionState::Running ||
+                                  positioning_.feedback.state == domain::ExecutionState::Running;
     if (!anything_running || !paused_) return false;
-    const auto now = std::chrono::steady_clock::now();
-    if (motion_.state == domain::ExecutionState::Running) motion_.began = now;
-    if (positioning_.state == domain::ExecutionState::Running) positioning_.began = now;
+    const auto now = now_();
+    if (motion_.feedback.state == domain::ExecutionState::Running) motion_.began = now;
+    if (positioning_.feedback.state == domain::ExecutionState::Running) positioning_.began = now;
     paused_ = false;
     return true;
 }
 bool SimulatedMotionAdapter::cancel() {
-    motion_.state = domain::ExecutionState::Idle;
-    positioning_.state = domain::ExecutionState::Idle;
+    motion_.feedback = {};
+    positioning_.feedback = {};
     paused_ = false;
     return true;
 }

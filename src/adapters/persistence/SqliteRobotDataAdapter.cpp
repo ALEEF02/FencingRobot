@@ -100,7 +100,7 @@ bool validDrill(const domain::Drill& drill) {
     if (drill.id.empty() || drill.name.empty()) return false;
     for (const auto& step : drill.motion_steps) {
         if (step.movement_id.empty() || !std::isfinite(step.start_time_seconds) ||
-            step.start_time_seconds < 0.0) {
+            step.start_time_seconds < 0.0 || !std::isfinite(step.duration_seconds) || step.duration_seconds <= 0) {
             return false;
         }
     }
@@ -160,14 +160,38 @@ SqliteRobotDataAdapter::~SqliteRobotDataAdapter() {
 
 void SqliteRobotDataAdapter::initialize() {
     execute(database_, "PRAGMA foreign_keys = ON");
+    execute(database_, "BEGIN IMMEDIATE");
     const int version = schemaVersion(database_);
-    if (version > 1) {
+    if (version > 2) {
         throw std::runtime_error("Database schema is newer than this application supports");
     }
-    if (version == 1) return;
+    if (version == 2) {
+        execute(database_, "COMMIT");
+        return;
+    }
+    if (version == 1) {
+        execute(database_, R"sql(
+            ALTER TABLE motion_steps RENAME TO old_motion_steps;
+            CREATE TABLE motion_steps (
+                drill_id TEXT NOT NULL REFERENCES drills(id) ON DELETE CASCADE,
+                step_index INTEGER NOT NULL,
+                movement_id TEXT NOT NULL REFERENCES movements(id),
+                start_time_seconds REAL NOT NULL,
+                duration_seconds REAL NOT NULL CHECK(duration_seconds > 0),
+                PRIMARY KEY (drill_id, step_index)
+            );
+            INSERT INTO motion_steps
+                SELECT s.drill_id, s.step_index, s.movement_id, s.start_time_seconds,
+                       (SELECT duration_seconds FROM movements WHERE id = s.movement_id)
+                FROM old_motion_steps s;
+            DROP TABLE old_motion_steps;
+            PRAGMA user_version = 2;
+            COMMIT;
+        )sql");
+        return;
+    }
 
     execute(database_, R"sql(
-        BEGIN IMMEDIATE;
         CREATE TABLE movements (
             id TEXT PRIMARY KEY,
             display_name TEXT NOT NULL,
@@ -204,6 +228,7 @@ void SqliteRobotDataAdapter::initialize() {
             step_index INTEGER NOT NULL,
             movement_id TEXT NOT NULL REFERENCES movements(id),
             start_time_seconds REAL NOT NULL,
+            duration_seconds REAL NOT NULL CHECK(duration_seconds > 0),
             PRIMARY KEY (drill_id, step_index)
         );
         CREATE TABLE positioning_steps (
@@ -221,7 +246,7 @@ void SqliteRobotDataAdapter::initialize() {
         );
 
         INSERT INTO robot_configuration VALUES (1, 0, 0);
-        PRAGMA user_version = 1;
+        PRAGMA user_version = 2;
         COMMIT;
     )sql");
 }
@@ -358,11 +383,11 @@ std::optional<domain::Drill> SqliteRobotDataAdapter::findDrill(
 
     Statement motion_statement(
         database_,
-        "SELECT movement_id, start_time_seconds FROM motion_steps "
+        "SELECT movement_id, start_time_seconds, duration_seconds FROM motion_steps "
         "WHERE drill_id = ? ORDER BY step_index");
     motion_statement.bind(1, id);
     while (motion_statement.step()) {
-        drill.motion_steps.push_back({motion_statement.text(0), motion_statement.real(1)});
+        drill.motion_steps.push_back({motion_statement.text(0), motion_statement.real(1), motion_statement.real(2)});
     }
 
     Statement positioning_statement(
@@ -400,11 +425,12 @@ bool SqliteRobotDataAdapter::saveDrill(const domain::Drill& drill) {
 
         for (std::size_t index = 0; index < drill.motion_steps.size(); ++index) {
             const auto& step = drill.motion_steps[index];
-            Statement insert(database_, "INSERT INTO motion_steps VALUES(?, ?, ?, ?)");
+            Statement insert(database_, "INSERT INTO motion_steps VALUES(?, ?, ?, ?, ?)");
             insert.bind(1, drill.id);
             insert.bind(2, static_cast<int>(index));
             insert.bind(3, step.movement_id);
             insert.bind(4, step.start_time_seconds);
+            insert.bind(5, step.duration_seconds);
             insert.execute();
         }
         for (std::size_t index = 0; index < drill.positioning_steps.size(); ++index) {

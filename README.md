@@ -36,9 +36,9 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 1. Open **Configuration**, choose Left or Right, click **Apply handedness**.
 2. Click **Simulate calibration** (a fake calibration; there is no hardware).
 3. Open **Drills**, select a saved drill and click **Start**.
-4. The simulator advances the scheduled blade and positioning timelines. It has no joint trajectory data or physical behavior.
-5. Build and save a new named list of movements. The normal application stores drills, movements, and configuration in SQLite.
-6. See **Monitoring** for deliberately fake power/health status.
+4. Click or drag a motion onto the upper lane. Each card shows its minimum, default, and maximum duration. Drag either edge or double-click a block to edit that occurrence. **Save and start selected drill** saves the edited version before starting simulation.
+5. Add positioning on the lower lane. A positioning step can span multiple motions and keeps its start and duration when a motion changes.
+6. Check **Monitoring** after a completed drill for timing differences. The report identifies each affected occurrence, its scheduled and dispatched start, requested duration, elapsed time measured by the backend when available, elapsed time observed by the app, and whether the next step waited. The provisional reporting tolerance is 100 ms of unpaused drill time. A backend failure still ends the run.
 
 The default database is `fencing_robot.sqlite3` under Qt's per-user application-data directory. Pass `--database=/path/to/file.sqlite3` to choose an explicit location. A new database is seeded once with the seven built-in movements and sample drill; reopening it does not replace user data.
 
@@ -138,11 +138,9 @@ tests/                             # core, SQLite, adapter, and bridge tests
 - [ ] The GUI calibration action does not calibrate LeRobot hardware.
 - [ ] The bridge checks for a calibration file but does not interactively verify calibration against the motors during startup.
 - [ ] The five-second Python startup timeout may be too short on a Pi.
-- [ ] Pause/resume in the current MotionOrchestrator only forwards to the backend while an arm motion is active. Avoid pausing during a positioning-only interval until this is corrected.
 - [ ] The software emergency stop is not safety-rated.
 - [ ] Manual rotation is unavailable.
 - [ ] There is no automatic bridge reconnection.
 - [ ] There is no collision avoidance, chassis odometry, contact-force limiting, or independently verified stopping system.
 - [ ] A SIGKILL, USB disconnect, or Linux failure can bypass orderly cleanup; the RoboClaw serial timeout and physical power stop remain necessary.
 - [ ] When closing, we must safely dampen the joints instead of simply releasing control (Likely a new method in ForExecutingRobotMotion or ForEnteringSafePowerState)
-- [ ] There is potential for a ForExecutingRobotMotion implementation to not support yet all of the required motions. Determine how we should handle this.

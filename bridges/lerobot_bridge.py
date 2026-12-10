@@ -105,13 +105,16 @@ class ActivityClock:
 
 @dataclass
 class ActiveMotion:
+    request_id: str | None
     move: object
+    duration_s: float
     source: dict[str, float]
     clock: ActivityClock
 
 
 @dataclass
 class ActivePositioning:
+    request_id: str | None
     speed_counts: int
     duration_s: float
     clock: ActivityClock
@@ -158,7 +161,13 @@ class BridgeController:
             return
         operation = request.get("op")
         try:
-            if operation == "start_motion":
+            if operation == "check_timing":
+                for index, step in enumerate(request["steps"], start=1):
+                    try:
+                        self._prepare_motion(step)
+                    except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+                        raise ValueError(f"Motion step {index}: {error}") from error
+            elif operation == "start_motion":
                 self._start_motion(request)
             elif operation == "start_positioning":
                 self._start_positioning(request)
@@ -167,14 +176,14 @@ class BridgeController:
             elif operation == "resume":
                 self._resume()
             elif operation == "cancel":
-                self._cancel()
+                self._cancel(request_id)
             elif operation == "manual_axial":
                 self._start_manual(request)
             elif operation == "shutdown":
                 self.shutdown_requested = True
             else:
                 raise ValueError(f"unsupported operation: {operation!r}")
-        except (KeyError, TypeError, ValueError, RuntimeError) as error:
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
             self._respond(request_id, False, str(error))
             return
         self._respond(request_id, True)
@@ -183,7 +192,7 @@ class BridgeController:
         if self.paused:
             return
         now = self.clock()
-        arm_target = self._motion_target(now)
+        arm_target = self._motion_target(now) if self.hardware_enabled else None
         wheel_speeds = self._wheel_speeds(now)
         has_activity = self.motion is not None or self.positioning is not None or self.manual is not None
 
@@ -193,8 +202,9 @@ class BridgeController:
             action["base.right_speed"] = wheel_speeds["right"]
             self.robot.send_action(action)
 
+        command_finished_at = self.clock()
         self._finish_motion_if_ready(now, arm_target)
-        self._finish_positioning_if_ready(now)
+        self._finish_positioning_if_ready(now, command_finished_at)
         self._finish_manual_if_ready(now, wheel_speeds)
 
     def close(self) -> None:
@@ -207,11 +217,7 @@ class BridgeController:
             if self.robot.is_connected:
                 self.robot.disconnect()
 
-    def _start_motion(self, request: dict) -> None:
-        if self.motion is not None:
-            raise RuntimeError("a blade motion is already running")
-        if self.manual is not None:
-            raise RuntimeError("manual base movement is running")
+    def _prepare_motion(self, request: dict):
         movement_id = str(request["movement_id"])
         handedness = str(request["handedness"])
         if handedness not in ("left", "right"):
@@ -226,6 +232,22 @@ class BridgeController:
         move = self.prepare(self.robot, MoveSettings(saved_name), default_duration)
         if not math.isfinite(move.duration_s) or move.duration_s <= 0:
             raise ValueError("saved motion has an invalid duration")
+        requested = float(request.get("requested_duration_s", move.duration_s))
+        if not math.isfinite(requested) or requested <= 0:
+            raise ValueError("requested_duration_s must be finite and positive")
+        if self.hardware_enabled and not math.isclose(requested, move.duration_s, rel_tol=0, abs_tol=0.0005):
+            raise ValueError(
+                f"{movement_id} ({handedness}) requests {requested:g} s; "
+                f"the saved movement uses {move.duration_s:g} s"
+            )
+        return move, move.duration_s if self.hardware_enabled else requested
+
+    def _start_motion(self, request: dict) -> None:
+        if self.motion is not None:
+            raise RuntimeError("a blade motion is already running")
+        if self.manual is not None:
+            raise RuntimeError("manual base movement is running")
+        move, duration = self._prepare_motion(request)
         if self.hardware_enabled:
             observation = self.robot.arm.get_observation()
             source = {
@@ -233,8 +255,8 @@ class BridgeController:
             }
         else:
             source = {key: 0.0 for key in self.robot.arm.action_features}
-        self.motion = ActiveMotion(move, source, ActivityClock(self.clock()))
-        self._state("motion", "running")
+        self.motion = ActiveMotion(request.get("request_id"), move, duration, source, ActivityClock(self.clock()))
+        self._state("motion", "running", request_id=self.motion.request_id)
 
     def _start_positioning(self, request: dict) -> None:
         if self.positioning is not None:
@@ -251,9 +273,9 @@ class BridgeController:
         if speed_counts == 0 or abs(speed_counts) > self.robot.config.drive.max_speed:
             raise ValueError("positioning speed is outside the configured wheel limits")
         self.positioning = ActivePositioning(
-            speed_counts, duration_s, ActivityClock(self.clock())
+            request.get("request_id"), speed_counts, duration_s, ActivityClock(self.clock())
         )
-        self._state("positioning", "running")
+        self._state("positioning", "running", request_id=self.positioning.request_id)
 
     def _start_manual(self, request: dict) -> None:
         if self.motion is not None or self.positioning is not None or self.manual is not None:
@@ -301,15 +323,15 @@ class BridgeController:
                 activity.clock.resume(now)
         self.paused = False
 
-    def _cancel(self) -> None:
+    def _cancel(self, request_id: str | None) -> None:
         self.motion = None
         self.positioning = None
         self.manual = None
         self.paused = False
         if self.hardware_enabled and self.robot.drive.is_connected:
             self.robot.stop()
-        self._state("motion", "idle")
-        self._state("positioning", "idle")
+        self._state("motion", "idle", request_id=request_id)
+        self._state("positioning", "idle", request_id=request_id)
         self._state("manual", "idle")
 
     def _motion_target(self, now: float) -> dict[str, float] | None:
@@ -342,33 +364,36 @@ class BridgeController:
     def _finish_motion_if_ready(
         self, now: float, target: dict[str, float] | None
     ) -> None:
-        if self.motion is None or self.motion.clock.elapsed(now) < self.motion.move.duration_s:
+        if self.motion is None or self.motion.clock.elapsed(now) < self.motion.duration_s:
             return
         if not self.hardware_enabled:
-            self.motion = None
-            self._state("motion", "succeeded")
+            self._end_motion("succeeded")
             return
         observation = self.robot.arm.get_observation()
         if all(
             abs(float(observation[key]) - target[key]) <= self.settings.arm_tolerance
             for key in target
         ):
-            self.motion = None
-            self._state("motion", "succeeded")
+            self._end_motion("succeeded")
             return
         if self.motion.clock.elapsed(now) >= (
             self.motion.move.duration_s + self.settings.arm_settle_timeout_s
         ):
-            self.motion = None
-            self._state("motion", "failed", "arm did not reach its saved target")
+            self._end_motion("failed", "arm did not reach its saved target")
 
-    def _finish_positioning_if_ready(self, now: float) -> None:
-        if self.positioning is None or (
-            self.positioning.clock.elapsed(now) < self.positioning.duration_s
-        ):
+    def _end_motion(self, state: str, error: str | None = None) -> None:
+        motion = self.motion
+        elapsed = motion.clock.elapsed(self.clock())
+        self.motion = None
+        self._state("motion", state, error, request_id=motion.request_id, elapsed_s=elapsed)
+
+    def _finish_positioning_if_ready(self, now: float, command_finished_at: float) -> None:
+        positioning = self.positioning
+        if positioning is None or positioning.clock.elapsed(now) < positioning.duration_s:
             return
         self.positioning = None
-        self._state("positioning", "succeeded")
+        self._state("positioning", "succeeded", request_id=positioning.request_id,
+                    elapsed_s=positioning.clock.elapsed(command_finished_at))
 
     def _finish_manual_if_ready(self, now: float, speeds: dict[str, int]) -> None:
         if self.manual is None:
@@ -396,8 +421,13 @@ class BridgeController:
             response["error"] = error
         self.emit(response)
 
-    def _state(self, channel: str, state: str, error: str | None = None) -> None:
+    def _state(self, channel: str, state: str, error: str | None = None, *,
+               request_id: str | None = None, elapsed_s: float | None = None) -> None:
         message = {"type": "state", "channel": channel, "state": state}
+        if request_id is not None:
+            message["request_id"] = request_id
+        if elapsed_s is not None:
+            message["elapsed_s"] = elapsed_s
         if error:
             message["error"] = error
         self.emit(message)

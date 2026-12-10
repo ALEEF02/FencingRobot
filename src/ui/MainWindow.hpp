@@ -38,13 +38,14 @@ private:
     void removeTimelineStep(bool positioning, std::size_t index);
     void clearDraft();
     void loadSelectedDrill();
-    void saveDrill();
+    bool saveDrill();
+    void setDraftModified(bool modified);
     void refreshEditor();
     void refreshStatus();
     void refreshSavedDrills();
     void selectPage(int index);
     void showFailure(const QString& action);
-    double movementDuration(const std::string& movement_id) const;
+    const domain::MovementDefinition* movementFor(const std::string& movement_id) const;
     double nextMotionStart() const;
     double nextPositioningStart() const;
 
@@ -62,6 +63,9 @@ private:
     QLabel* timeline_summary_{};
     QLabel* state_badge_{};
     QLabel* status_{};
+    QPushButton* start_button_{};
+    bool draft_modified_{};
+    std::size_t reported_run_{};
     domain::Drill draft_;
 };
 

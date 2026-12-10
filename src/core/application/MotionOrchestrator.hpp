@@ -1,7 +1,8 @@
 #pragma once
 #include "core/domain/Types.hpp"
 #include "core/ports/driven/ForExecutingRobotMotion.hpp"
-#include "core/ports/driven/ForPersistingRobotData.hpp"
+#include <functional>
+#include <utility>
 #include <chrono>
 #include <cstddef>
 #include <optional>
@@ -12,17 +13,23 @@ namespace fencing::application {
 // Internal application component. No Qt, ROS 2, LeRobot, or transport types.
 class MotionOrchestrator {
 public:
-    explicit MotionOrchestrator(ports::driven::ForExecutingRobotMotion& motion)
-        : motion_(motion) {}
+    using Clock = std::chrono::steady_clock;
+    using Now = std::function<Clock::time_point()>;
+    explicit MotionOrchestrator(ports::driven::ForExecutingRobotMotion& motion, Now now = Clock::now)
+        : motion_(motion), now_(std::move(now)) {}
 
-    bool start(const domain::Drill& drill, domain::Handedness handedness,
-               const ports::driven::ForPersistingRobotData& data);
+    bool start(const domain::Drill& drill, std::vector<domain::MotionPlan> plans);
     void tick();
     bool pause();
     bool resume();
     bool cancel();
     void latchEmergencyStop();
     domain::DrillState state() const { return state_; }
+
+    std::size_t runNumber() const { return run_number_; }
+    std::vector<domain::TimingWarning> completedWarnings() const {
+        return state_ == domain::DrillState::Completed ? warnings_ : std::vector<domain::TimingWarning>{};
+    }
 
 private:
     // Each timeline is its own small state machine. A motion may therefore be
@@ -33,15 +40,21 @@ private:
         domain::MotionStep timing;
         domain::MotionPlan plan;
         StepState state{StepState::Pending};
+        double observed_start{};
+        bool held_next_step{};
     };
 
     struct ScheduledPositioning {
         domain::PositioningStep step;
         StepState state{StepState::Pending};
+        double observed_start{};
+        bool held_next_step{};
     };
 
-    using Clock = std::chrono::steady_clock;
-
+    void recordTiming(const char* lane, std::size_t index, const std::string& movement,
+                      double scheduled, double duration, double started, double finished, bool held,
+                      std::optional<double> backend_duration);
+    void failDrill();
     double elapsedSeconds() const;
     void tickMotionTimeline(double elapsed_seconds);
     void tickPositioningTimeline(double elapsed_seconds);
@@ -49,6 +62,9 @@ private:
     void clearSchedule();
 
     ports::driven::ForExecutingRobotMotion& motion_;
+    Now now_;
+    std::size_t run_number_{};
+    std::vector<domain::TimingWarning> warnings_;
     std::vector<ScheduledMotion> motions_;
     std::vector<ScheduledPositioning> positionings_;
     std::optional<std::size_t> active_motion_index_;

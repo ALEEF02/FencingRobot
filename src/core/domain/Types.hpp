@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +10,12 @@ namespace fencing::domain {
 enum class Handedness { Unknown, Left, Right };
 enum class DrillState { Idle, Running, Paused, Completed, Cancelled, Failed, EmergencyStopped };
 enum class ExecutionState { Idle, Running, Succeeded, Failed };
+
+struct ExecutionFeedback {
+    ExecutionState state{ExecutionState::Idle};
+    // Active time on the adapter's own clock, sampled at completion.
+    std::optional<double> elapsed_seconds;
+};
 
 inline const char* toString(DrillState state) {
     switch (state) {
@@ -34,8 +41,10 @@ struct MovementDefinition {
     std::string display_name;
     std::vector<std::string> joint_names;
     std::vector<JointWaypoint> waypoints;
-    double duration_seconds;
+    double duration_seconds{}; // Default for a new occurrence.
     bool built_in{false};
+    double minimum_duration_seconds{duration_seconds};
+    double maximum_duration_seconds{duration_seconds};
 };
 
 struct PositioningStep {
@@ -47,6 +56,7 @@ struct PositioningStep {
 struct MotionStep {
     std::string movement_id;
     double start_time_seconds{};
+    double duration_seconds{};
 };
 
 struct Drill {
@@ -59,6 +69,19 @@ struct Drill {
 struct MotionPlan {
     MovementDefinition blade_movement;
     Handedness handedness{Handedness::Unknown};
+    double requested_duration_seconds{blade_movement.duration_seconds};
+};
+
+struct TimingWarning {
+    std::string lane;
+    std::size_t step_number{};
+    std::string movement_id;
+    double scheduled_start{};
+    double observed_start{};
+    double requested_duration{};
+    double observed_duration{};
+    bool held_next_step{};
+    std::optional<double> backend_duration;
 };
 
 struct RobotConfiguration {
@@ -85,6 +108,8 @@ struct RobotStatus {
     HealthSnapshot health;
     RobotConfiguration configuration;
     std::string last_error;
+    std::size_t run_number{};
+    std::vector<TimingWarning> timing_warnings;
 };
 
 } // namespace fencing::domain

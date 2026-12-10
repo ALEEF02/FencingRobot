@@ -23,7 +23,8 @@ The C++ adapter has bounded startup, heartbeat, and shutdown timeouts. A malform
 Every request has a string `request_id`. The adapter supports:
 
 ```json
-{"protocol":1,"request_id":"1","op":"start_motion","movement_id":"cut_3","handedness":"right","default_duration_s":1.5}
+{"protocol":1,"request_id":"0","op":"check_timing","steps":[{"movement_id":"cut_3","handedness":"right","default_duration_s":1.5,"requested_duration_s":1.5}]}
+{"protocol":1,"request_id":"1","op":"start_motion","movement_id":"cut_3","handedness":"right","default_duration_s":1.5,"requested_duration_s":1.5}
 {"protocol":1,"request_id":"2","op":"start_positioning","speed_mps":0.2,"duration_s":3.0}
 {"protocol":1,"request_id":"3","op":"pause"}
 {"protocol":1,"request_id":"4","op":"resume"}
@@ -31,6 +32,8 @@ Every request has a string `request_id`. The adapter supports:
 {"protocol":1,"request_id":"6","op":"manual_axial","distance_m":0.5}
 {"protocol":1,"request_id":"7","op":"shutdown"}
 ```
+
+The adapter calls `check_timing` before either lane starts. It resolves each recording for the selected hand and identifies the first unsupported occurrence in its response. Dry-run times occurrences using `requested_duration_s`. Hardware playback checks the request against the native duration within half a millisecond and repeats this check when loading the movement at start. A missing recording or a duration mismatch rejects the request.
 
 Motion and positioning are separate concurrent channels. `pause`, `resume`, and `cancel` affect both. Manual axial movement requires both channels to be idle. Manual rotation is rejected in C++ and has no bridge operation.
 
@@ -48,12 +51,16 @@ The bridge acknowledges whether it accepted each request:
 The bridge reports channel changes independently:
 
 ```json
-{"protocol":1,"type":"state","channel":"motion","state":"running"}
-{"protocol":1,"type":"state","channel":"positioning","state":"succeeded"}
-{"protocol":1,"type":"state","channel":"motion","state":"failed","error":"arm did not reach its saved target"}
+{"protocol":1,"type":"state","channel":"motion","state":"running","request_id":"1"}
+{"protocol":1,"type":"state","channel":"positioning","state":"succeeded","request_id":"2","elapsed_s":3.02}
+{"protocol":1,"type":"state","channel":"motion","state":"failed","request_id":"1","elapsed_s":3.51,"error":"arm did not reach its saved target"}
 ```
 
 Channels are `motion`, `positioning`, and `manual`. States are `idle`, `running`, `succeeded`, and `failed`. The C++ port exposes cached motion and positioning states; manual reports are useful for diagnostics but are not exposed as a separate poll method.
+
+Motion and positioning completion events echo the start request ID. The adapter checks that ID against the current occurrence on the same lane. The bridge measures elapsed seconds on its monotonic clock, excluding pauses. For hardware motion, the interval includes the final arm observation. For timed positioning, it ends when the bridge returns from sending the final base command. Dry-run measures the active interval on the bridge clock without sending commands.
+
+The completed-drill report compares the requested duration with both the backend measurement and the interval observed by the application. Each measurement uses its own clock. A late application poll can increase the application interval even when the backend reports on-time completion. Older protocol-1 bridges can omit timing metadata. The report then uses the application observation alone.
 
 ## Bridge execution rules
 

@@ -59,6 +59,10 @@ int main(int argc, char** argv) {
         adapters::LeRobotMotionAdapter adapter(configFor());
         CHECK(adapter.isReady());
         CHECK(adapter.isCalibrated());
+        auto invalid = testPlan();
+        invalid.requested_duration_seconds = 0;
+        CHECK(adapter.checkTiming({testPlan(), invalid}) == "Unsupported duration");
+        CHECK(adapter.checkTiming({testPlan()}).empty());
         CHECK(adapter.start(testPlan()));
         CHECK(adapter.start(domain::PositioningStep{0.0, 0.15, 0.5}));
         CHECK(adapter.pollMotion() == domain::ExecutionState::Running);
@@ -75,7 +79,27 @@ int main(int argc, char** argv) {
         CHECK(adapter.pollPositioning() == domain::ExecutionState::Running);
         CHECK(waitForTerminal([&] { return adapter.pollPositioning(); }) ==
               domain::ExecutionState::Succeeded);
+        CHECK(adapter.pollMotionFeedback().elapsed_seconds == 1.73);
+        CHECK(adapter.pollPositioningFeedback().elapsed_seconds == 0.51);
         CHECK(adapter.cancel());
+        CHECK(!adapter.pollMotionFeedback().elapsed_seconds);
+        CHECK(!adapter.pollPositioningFeedback().elapsed_seconds);
+    }
+
+    for (const auto* mode : {"legacy", "invalid-elapsed"}) {
+        adapters::LeRobotMotionAdapter adapter(configFor(mode));
+        CHECK(adapter.start(testPlan()));
+        CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) == domain::ExecutionState::Succeeded);
+        CHECK(!adapter.pollMotionFeedback().elapsed_seconds);
+    }
+
+    {
+        adapters::LeRobotMotionAdapter adapter(configFor("stale"));
+        CHECK(adapter.start(testPlan()));
+        CHECK(adapter.cancel());
+        CHECK(adapter.start(testPlan()));
+        CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) == domain::ExecutionState::Succeeded);
+        CHECK(adapter.pollMotionFeedback().elapsed_seconds == 1.73);
     }
 
     {

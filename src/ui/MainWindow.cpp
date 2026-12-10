@@ -14,6 +14,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QInputDialog>
+#include <QToolTip>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -40,7 +43,7 @@ namespace fencing::ui {
 namespace {
 
 constexpr auto kTimelineMimeType = "application/x-fencing-timeline-step";
-constexpr double kTimelineSnapSeconds = 0.1;
+constexpr double kTimelineSnapSeconds = 0.05;
 constexpr double kDefaultPositioningDurationSeconds = 2.0;
 constexpr double kMinimumPositioningDurationSeconds = 0.5;
 
@@ -111,15 +114,16 @@ QString movementLabel(const std::string& movement_id) {
 
 class DrillTimelineWidget final : public QWidget {
 public:
-    using DurationLookup = std::function<double(const std::string&)>;
+    using MovementLookup = std::function<const domain::MovementDefinition*(const std::string&)>;
     using DropHandler =
         std::function<bool(bool, const QString&, double, double, double)>;
     using RemoveHandler = std::function<void(bool, std::size_t)>;
     using EditHandler =
         std::function<bool(bool, std::size_t, double, double)>;
 
-    explicit DrillTimelineWidget(DurationLookup duration_lookup, QWidget* parent = nullptr)
-        : QWidget(parent), duration_lookup_(std::move(duration_lookup)) {
+    DrillTimelineWidget(ports::driving::ForManagingDrills& drills, MovementLookup movement_lookup,
+                        QWidget* parent = nullptr)
+        : QWidget(parent), drills_(drills), movement_lookup_(std::move(movement_lookup)) {
         setAcceptDrops(true);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
@@ -174,16 +178,16 @@ protected:
         tick_font.setPixelSize(11);
         painter.setFont(tick_font);
 
-        const int seconds = static_cast<int>(std::ceil(horizonSeconds()));
+        const int seconds = static_cast<int>(std::ceil(horizonSeconds())) * 10;
         for (int second = 0; second <= seconds; ++second) {
-            const int x = labelWidth() + static_cast<int>(second * pixelsPerSecond());
-            const bool major = second % 5 == 0;
+            const int x = labelWidth() + static_cast<int>(second * pixelsPerSecond() * 0.1);
+            const bool major = second % 10 == 0;
             painter.setPen(QColor(major ? "#454C5B" : "#292F39"));
             painter.drawLine(x, major ? 13 : 26, x, totalHeight());
             if (major) {
                 painter.setPen(QColor("#AEB6C5"));
                 painter.drawText(QRect(x + 7, 8, 52, 22), Qt::AlignLeft | Qt::AlignVCenter,
-                                 QString::number(second) + "s");
+                                 QString::number(second * 0.1) + "s");
             }
         }
 
@@ -208,19 +212,19 @@ protected:
 
         for (std::size_t index = 0; index < draft_->motion_steps.size(); ++index) {
             const auto& step = draft_->motion_steps[index];
-            const double duration = duration_lookup_(step.movement_id);
+            const double duration = previewDuration(false, index, step.duration_seconds);
             const double start = previewStart(false, index, step.start_time_seconds);
             const QRectF block = blockRect(false, start, duration);
             const bool selected = selected_ && !selected_->positioning &&
                                   selected_->index == index;
             drawBlock(painter, block, movementLabel(step.movement_id),
-                      QString("%1s").arg(duration, 0, 'f', 1), false, selected);
+                      QString("%1 s").arg(duration, 0, 'g', 6), false, selected);
         }
 
         for (std::size_t index = 0; index < draft_->positioning_steps.size(); ++index) {
             const auto& step = draft_->positioning_steps[index];
             const double start = previewStart(true, index, step.start_time_seconds);
-            const double duration = previewDuration(index, step.duration_seconds);
+            const double duration = previewDuration(true, index, step.duration_seconds);
             const QRectF block = blockRect(true, start, duration);
             const bool selected = selected_ && selected_->positioning &&
                                   selected_->index == index;
@@ -305,19 +309,34 @@ protected:
         if (drag_->mode == DragMode::Move) {
             drag_->preview_start = snapTime(
                 std::max(0.0, drag_->original_start + delta));
-        } else if (drag_->mode == DragMode::ResizeStart) {
-            const double original_end =
-                drag_->original_start + drag_->original_duration;
-            drag_->preview_start = std::clamp(
-                snapTime(drag_->original_start + delta), 0.0,
-                original_end - kMinimumPositioningDurationSeconds);
-            drag_->preview_duration = original_end - drag_->preview_start;
         } else {
-            const double preview_end = std::max(
-                drag_->original_start + kMinimumPositioningDurationSeconds,
-                snapTime(drag_->original_start + drag_->original_duration + delta));
-            drag_->preview_duration = preview_end - drag_->original_start;
+            const auto [minimum, maximum] = resizeRange(drag_->selection, drag_->mode);
+            const bool left = drag_->mode == DragMode::ResizeStart;
+            const double start = drag_->original_start;
+            const double end = start + drag_->original_duration;
+            const double desired = left ? end - snapTime(start + delta) : snapTime(end + delta) - start;
+            if (minimum <= maximum) {
+                const double duration = std::clamp(desired, minimum, maximum);
+                drag_->preview_start = left ? std::max(0.0, end - duration) : start;
+                drag_->preview_duration = duration;
+                QToolTip::showText(event->globalPosition().toPoint(),
+                    QString("%1 s%2").arg(duration, 0, 'g', 6)
+                        .arg(resizeLimitLabel(drag_->selection, desired, minimum, maximum)), this);
+            }
         }
+        const auto checkPreview = [&](auto step) {
+            step.start_time_seconds = drag_->preview_start;
+            step.duration_seconds = drag_->preview_duration;
+            return drills_.validateStep(*draft_, step, drag_->selection.index);
+        };
+        const auto issue = drag_->selection.positioning
+            ? checkPreview(draft_->positioning_steps[drag_->selection.index])
+            : checkPreview(draft_->motion_steps[drag_->selection.index]);
+        drag_->invalid = !issue.empty();
+        if (drag_->invalid)
+            QToolTip::showText(event->globalPosition().toPoint(), QString::fromStdString(issue), this);
+        else if (drag_->mode == DragMode::Move)
+            QToolTip::hideText();
         update();
         event->accept();
     }
@@ -344,6 +363,14 @@ protected:
         event->accept();
     }
 
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (auto hit = hitAt(event->position()); hit && !hit->positioning && event->button() == Qt::LeftButton) {
+            drag_.reset();
+            editDuration(*hit);
+            event->accept();
+        }
+    }
+
     void leaveEvent(QEvent* event) override {
         if (!drag_) unsetCursor();
         QWidget::leaveEvent(event);
@@ -364,8 +391,12 @@ protected:
         const auto hit = hitAt(event->pos());
         if (!hit || !remove_handler_) return;
         QMenu menu(this);
+        auto* edit = hit->positioning ? nullptr : menu.addAction("Edit duration…");
         auto* remove = menu.addAction("Remove step");
-        if (menu.exec(event->globalPos()) == remove) {
+        const auto choice = menu.exec(event->globalPos());
+        if (edit && choice == edit) {
+            editDuration(*hit);
+        } else if (choice == remove) {
             remove_handler_(hit->positioning, hit->index);
             selected_.reset();
         }
@@ -387,13 +418,14 @@ private:
         double original_duration{};
         double preview_start{};
         double preview_duration{};
+        bool invalid{};
     };
 
     static constexpr int labelWidth() { return 126; }
     static constexpr int rulerHeight() { return 44; }
     static constexpr int laneHeight() { return 110; }
     static constexpr int totalHeight() { return rulerHeight() + laneHeight() * 2; }
-    static constexpr double pixelsPerSecond() { return 75.0; }
+    static constexpr double pixelsPerSecond() { return 500.0; }
     static constexpr double resizeHandleWidth() { return 12.0; }
 
     static double snapTime(double seconds) {
@@ -401,23 +433,24 @@ private:
     }
 
     double horizonSeconds() const {
-        double horizon = 15.0;
+        double horizonOriginal = 2.0;
+        double horizon = horizonOriginal;
         if (!draft_) return horizon;
         for (const auto& step : draft_->motion_steps) {
             horizon = std::max(horizon,
-                               step.start_time_seconds + duration_lookup_(step.movement_id) + 2.0);
+                               step.start_time_seconds + step.duration_seconds + 2.0);
         }
         for (const auto& step : draft_->positioning_steps) {
             horizon = std::max(horizon,
                                step.start_time_seconds + step.duration_seconds + 2.0);
         }
-        return std::ceil(horizon / 5.0) * 5.0;
+        return std::ceil(horizon / horizonOriginal) * horizonOriginal;
     }
 
     QRectF blockRect(bool positioning, double start, double duration) const {
-        const double x = labelWidth() + start * pixelsPerSecond() + 4.0;
+        const double x = labelWidth() + start * pixelsPerSecond() + 2.0;
         const double y = rulerHeight() + (positioning ? laneHeight() : 0) + 20.0;
-        const double block_width = std::max(24.0, duration * pixelsPerSecond() - 8.0);
+        const double block_width = std::max(24.0, duration * pixelsPerSecond() - 4.0);
         return {x, y, block_width, laneHeight() - 40.0};
     }
 
@@ -427,13 +460,60 @@ private:
             return {step.start_time_seconds, step.duration_seconds};
         }
         const auto& step = draft_->motion_steps[selection.index];
-        return {step.start_time_seconds, duration_lookup_(step.movement_id)};
+        return {step.start_time_seconds, step.duration_seconds};
+    }
+
+    std::pair<double, double> resizeRange(const Selection& selection, DragMode mode) const {
+        const auto [start, duration] = timingFor(selection);
+        const bool left = mode == DragMode::ResizeStart;
+        const double end = start + duration;
+        double minimum = kMinimumPositioningDurationSeconds;
+        double maximum = left ? end : std::numeric_limits<double>::infinity();
+        if (!selection.positioning) {
+            const auto* policy = movement_lookup_(draft_->motion_steps[selection.index].movement_id);
+            if (!policy) return {1.0, 0.0};
+            minimum = policy->minimum_duration_seconds;
+            maximum = std::min(maximum, policy->maximum_duration_seconds);
+        }
+        const auto count = selection.positioning ? draft_->positioning_steps.size() : draft_->motion_steps.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            if (i == selection.index) continue;
+            const auto [other_start, other_duration] = timingFor({selection.positioning, i});
+            if (left && other_start < start)
+                maximum = std::min(maximum, end - (other_start + other_duration));
+            if (!left && other_start > start)
+                maximum = std::min(maximum, other_start - start);
+        }
+        return {minimum, maximum};
+    }
+
+    void editDuration(const Selection& selection) {
+        const auto [start, duration] = timingFor(selection);
+        const auto [minimum, maximum] = resizeRange(selection, DragMode::ResizeEnd);
+        if (minimum > maximum) {
+            QMessageBox::information(this, "Edit duration", "Move the step to make room for its minimum duration.");
+            return;
+        }
+        bool accepted = false;
+        const double value = QInputDialog::getDouble(this, "Edit duration", "Duration in seconds",
+            std::clamp(duration, minimum, maximum), minimum, maximum, 3, &accepted);
+        if (accepted && edit_handler_) edit_handler_(selection.positioning, selection.index, start, value);
+    }
+
+    QString resizeLimitLabel(const Selection& selection, double desired, double minimum, double maximum) const {
+        if (desired < minimum) return " (minimum duration)";
+        if (desired <= maximum) return {};
+        if (!selection.positioning) {
+            const auto* policy = movement_lookup_(draft_->motion_steps[selection.index].movement_id);
+            if (policy && std::abs(policy->maximum_duration_seconds - maximum) < 1e-9)
+                return " (maximum duration)";
+        }
+        return " (timeline boundary)";
     }
 
     DragMode dragModeFor(const Selection& selection, const QPointF& point) const {
-        if (!selection.positioning) return DragMode::Move;
         const auto [start, duration] = timingFor(selection);
-        const QRectF block = blockRect(true, start, duration);
+        const QRectF block = blockRect(selection.positioning, start, duration);
         const double handle_width =
             std::min(resizeHandleWidth(), block.width() / 3.0);
         const double left_distance = std::abs(point.x() - block.left());
@@ -452,8 +532,8 @@ private:
                    : fallback;
     }
 
-    double previewDuration(std::size_t index, double fallback) const {
-        return drag_ && drag_->selection.positioning && drag_->selection.index == index
+    double previewDuration(bool positioning, std::size_t index, double fallback) const {
+        return drag_ && drag_->selection.positioning == positioning && drag_->selection.index == index
                    ? drag_->preview_duration
                    : fallback;
     }
@@ -474,7 +554,7 @@ private:
         for (std::size_t index = 0; index < draft_->motion_steps.size(); ++index) {
             const auto& step = draft_->motion_steps[index];
             if (blockRect(false, step.start_time_seconds,
-                          duration_lookup_(step.movement_id)).contains(point)) {
+                          step.duration_seconds).contains(point)) {
                 return Selection{false, index};
             }
         }
@@ -502,11 +582,12 @@ private:
         const QColor border(positioning ? "#4BA3D9" : "#D8B45B");
         painter.setBrush(fill);
         QPen pen(selected ? QColor("#F7F8FA") : border);
+        if (selected && drag_ && drag_->invalid) pen.setColor(QColor("#F29A9B"));
         pen.setWidth(selected ? 2 : 1);
         painter.setPen(pen);
         painter.drawRoundedRect(rect, 8, 8);
 
-        if (positioning) {
+        {
             QPen handle_pen(border);
             handle_pen.setWidth(2);
             painter.setPen(handle_pen);
@@ -535,8 +616,9 @@ private:
                          Qt::AlignLeft | Qt::AlignBottom, detail);
     }
 
+    ports::driving::ForManagingDrills& drills_;
     domain::Drill* draft_{};
-    DurationLookup duration_lookup_;
+    MovementLookup movement_lookup_;
     DropHandler drop_handler_;
     RemoveHandler remove_handler_;
     EditHandler edit_handler_;
@@ -587,9 +669,9 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QPushButton[role="primary"]:hover { background: #F6D778; }
         QPushButton[role="danger"] { background: #3A2024; color: #F2B5BC;
             border-color: #704149; font-size: 12px; padding-left: 8px; padding-right: 8px; }
-        QPushButton[role="motionCard"] { min-width: 128px; min-height: 58px;
+        QPushButton[role="motionCard"] { min-width: 128px; min-height: 42px;
             background: #26241F; color: #F3E7C4; border-color: #5F5335;
-            text-align: left; padding-left: 16px; }
+            text-align: left; padding: 4px 8px; }
         QPushButton[role="motionCard"]:hover { border-color: #D8B45B; background: #302C22; }
         QPushButton[role="positionCard"] { background: #162B39; color: #C9E8F8;
             border-color: #315C74; text-align: left; }
@@ -704,11 +786,14 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     for (const auto& movement : movements_) {
         const QString id = QString::fromStdString(movement.id);
         const QString name = QString::fromStdString(movement.display_name);
-        auto* card = new PaletteButton(name, [id] { return "motion|" + id; });
+        const QString range = QString("Min %1  ·  Default %2  ·  Max %3 s")
+                                  .arg(movement.minimum_duration_seconds)
+                                  .arg(movement.duration_seconds)
+                                  .arg(movement.maximum_duration_seconds);
+        auto* card = new PaletteButton(name + "\n" + range, [id] { return "motion|" + id; });
         card->setProperty("role", "motionCard");
-        card->setToolTip(QString("%1 seconds · drag to schedule")
-                             .arg(movement.duration_seconds, 0, 'f', 1));
-        card->setAccessibleDescription(card->toolTip());
+        card->setToolTip(name + "\n" + range);
+        card->setAccessibleDescription(range);
         connect(card, &QPushButton::clicked, this,
                 [this, id] { addMotionStep(id, nextMotionStart()); });
         motion_grid->addWidget(card, movement_index / 3, movement_index % 3);
@@ -766,8 +851,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     timeline_header->addWidget(timeline_summary_);
     drill_layout->addLayout(timeline_header);
 
-    timeline_ = new DrillTimelineWidget(
-        [this](const std::string& movement_id) { return movementDuration(movement_id); });
+    timeline_ = new DrillTimelineWidget(drills_,
+        [this](const std::string& movement_id) { return movementFor(movement_id); });
     timeline_->setDropHandler(
         [this](bool positioning, const QString& id, double speed, double duration,
                double start) {
@@ -791,12 +876,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     drill_layout->addWidget(timeline_scroll, 1);
 
     auto* run_bar = new QHBoxLayout;
-    auto* start_button = actionButton("Start selected drill", "primary");
+    start_button_ = actionButton("Start selected drill", "primary");
     auto* pause_button = actionButton("Pause");
     auto* resume_button = actionButton("Resume");
     auto* restart_button = actionButton("Restart");
     auto* cancel_button = actionButton("Cancel", "danger");
-    run_bar->addWidget(start_button);
+    run_bar->addWidget(start_button_);
     run_bar->addWidget(pause_button);
     run_bar->addWidget(resume_button);
     run_bar->addWidget(restart_button);
@@ -885,11 +970,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     configuration_layout->addStretch();
     pages_->addWidget(configuration_page);
 
+    connect(drill_name_, &QLineEdit::textEdited, this, [this] { setDraftModified(true); });
     connect(new_button, &QPushButton::clicked, this, [this] { clearDraft(); });
     connect(load_button, &QPushButton::clicked, this, [this] { loadSelectedDrill(); });
     connect(save_button, &QPushButton::clicked, this, [this] { saveDrill(); });
-    connect(start_button, &QPushButton::clicked, this, [this] {
-        // TODO: Check for unsaved drill changes
+    connect(start_button_, &QPushButton::clicked, this, [this] {
+        if (draft_modified_ && !saveDrill()) return;
         if (saved_drills_->currentIndex() < 0 ||
             !control_.startDrill(saved_drills_->currentData().toString().toStdString())) {
             showFailure("Start drill");
@@ -953,119 +1039,55 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     status_refresh->start(250);
 }
 
-double MainWindow::movementDuration(const std::string& movement_id) const {
-    const auto movement = std::ranges::find_if(movements_, [&movement_id](const auto& candidate) {
-        return candidate.id == movement_id;
-    });
-    return movement == movements_.end() ? 0.0 : movement->duration_seconds;
+const domain::MovementDefinition* MainWindow::movementFor(const std::string& id) const {
+    const auto it = std::ranges::find(movements_, id, &domain::MovementDefinition::id);
+    return it == movements_.end() ? nullptr : &*it;
 }
 
 bool MainWindow::addMotionStep(const QString& movement_id, double start_time_seconds) {
-    const std::string id = movement_id.toStdString();
-    const double duration = movementDuration(id);
-    if (duration <= 0.0) {
-        QMessageBox::warning(this, "Cannot schedule motion",
-                             "This movement does not have a positive duration.");
+    const auto* movement = movementFor(movement_id.toStdString());
+    if (!movement) return false;
+    const domain::MotionStep step{movement->id, start_time_seconds, movement->duration_seconds};
+    if (auto issue = drills_.validateStep(draft_, step); !issue.empty()) {
+        QMessageBox::warning(this, "Cannot schedule motion", QString::fromStdString(issue));
         return false;
     }
-
-    const double end = start_time_seconds + duration;
-    for (const auto& other : draft_.motion_steps) {
-        const double other_end = other.start_time_seconds + movementDuration(other.movement_id);
-        if (start_time_seconds < other_end && other.start_time_seconds < end) {
-            QMessageBox::warning(this, "Motion overlap",
-                                 "Blade motions cannot overlap. Choose another start time.");
-            return false;
-        }
-    }
-
-    draft_.motion_steps.push_back({id, start_time_seconds});
+    draft_.motion_steps.push_back(step);
     std::ranges::sort(draft_.motion_steps, {}, &domain::MotionStep::start_time_seconds);
+    setDraftModified(true);
     refreshEditor();
     return true;
 }
 
-bool MainWindow::addPositioningStep(double speed_mps, double duration_seconds,
-                                    double start_time_seconds) {
-    if (speed_mps == 0.0 || duration_seconds <= 0.0) {
-        QMessageBox::warning(this, "Cannot schedule positioning",
-                             "Positioning needs a non-zero speed and positive duration.");
+bool MainWindow::addPositioningStep(double speed_mps, double duration_seconds, double start_time_seconds) {
+    const domain::PositioningStep step{start_time_seconds, speed_mps, duration_seconds};
+    if (auto issue = drills_.validateStep(draft_, step); !issue.empty()) {
+        QMessageBox::warning(this, "Cannot schedule positioning", QString::fromStdString(issue));
         return false;
     }
-
-    const double end = start_time_seconds + duration_seconds;
-    for (const auto& other : draft_.positioning_steps) {
-        const double other_end = other.start_time_seconds + other.duration_seconds;
-        if (start_time_seconds < other_end && other.start_time_seconds < end) {
-            QMessageBox::warning(this, "Positioning overlap",
-                                 "Positioning steps cannot overlap. Choose another start time.");
-            return false;
-        }
-    }
-
-    draft_.positioning_steps.push_back(
-        {.start_time_seconds = start_time_seconds,
-         .speed_mps = speed_mps,
-         .duration_seconds = duration_seconds});
-    std::ranges::sort(draft_.positioning_steps, {},
-                      &domain::PositioningStep::start_time_seconds);
+    draft_.positioning_steps.push_back(step);
+    std::ranges::sort(draft_.positioning_steps, {}, &domain::PositioningStep::start_time_seconds);
+    setDraftModified(true);
     refreshEditor();
     return true;
 }
 
-bool MainWindow::editTimelineStep(bool positioning, std::size_t index,
-                                  double start_time_seconds,
-                                  double duration_seconds) {
-    if (start_time_seconds < 0.0) return false;
-
-    if (positioning) {
-        if (index >= draft_.positioning_steps.size() ||
-            duration_seconds < kMinimumPositioningDurationSeconds) {
+bool MainWindow::editTimelineStep(bool positioning, std::size_t index, double start, double duration) {
+    const auto edit = [&](auto& steps) {
+        if (index >= steps.size()) return false;
+        auto candidate = steps[index];
+        candidate.start_time_seconds = start;
+        candidate.duration_seconds = duration;
+        if (auto issue = drills_.validateStep(draft_, candidate, index); !issue.empty()) {
+            QMessageBox::warning(this, "Cannot edit step", QString::fromStdString(issue));
             return false;
         }
-
-        const double end = start_time_seconds + duration_seconds;
-        for (std::size_t other_index = 0;
-             other_index < draft_.positioning_steps.size(); ++other_index) {
-            if (other_index == index) continue;
-            const auto& other = draft_.positioning_steps[other_index];
-            const double other_end = other.start_time_seconds + other.duration_seconds;
-            if (start_time_seconds < other_end && other.start_time_seconds < end) {
-                QMessageBox::warning(
-                    this, "Positioning overlap",
-                    "Positioning steps cannot overlap. The previous timing was kept.");
-                return false;
-            }
-        }
-
-        auto& step = draft_.positioning_steps[index];
-        step.start_time_seconds = start_time_seconds;
-        step.duration_seconds = duration_seconds;
-        std::ranges::sort(draft_.positioning_steps, {},
-                          &domain::PositioningStep::start_time_seconds);
-    } else {
-        if (index >= draft_.motion_steps.size()) return false;
-        const double duration = movementDuration(draft_.motion_steps[index].movement_id);
-        const double end = start_time_seconds + duration;
-        for (std::size_t other_index = 0;
-             other_index < draft_.motion_steps.size(); ++other_index) {
-            if (other_index == index) continue;
-            const auto& other = draft_.motion_steps[other_index];
-            const double other_end =
-                other.start_time_seconds + movementDuration(other.movement_id);
-            if (start_time_seconds < other_end && other.start_time_seconds < end) {
-                QMessageBox::warning(
-                    this, "Motion overlap",
-                    "Blade motions cannot overlap. The previous timing was kept.");
-                return false;
-            }
-        }
-
-        draft_.motion_steps[index].start_time_seconds = start_time_seconds;
-        std::ranges::sort(draft_.motion_steps, {},
-                          &domain::MotionStep::start_time_seconds);
-    }
-
+        steps[index] = candidate;
+        std::ranges::sort(steps, {}, &decltype(candidate)::start_time_seconds);
+        return true;
+    };
+    if (!(positioning ? edit(draft_.positioning_steps) : edit(draft_.motion_steps))) return false;
+    setDraftModified(true);
     refreshEditor();
     return true;
 }
@@ -1078,15 +1100,17 @@ void MainWindow::removeTimelineStep(bool positioning, std::size_t index) {
     } else if (index < draft_.motion_steps.size()) {
         draft_.motion_steps.erase(draft_.motion_steps.begin() + index);
     }
+    setDraftModified(true);
     refreshEditor();
 }
 
 double MainWindow::nextMotionStart() const {
     double next = 0.0;
     for (const auto& step : draft_.motion_steps) {
-        next = std::max(next, step.start_time_seconds + movementDuration(step.movement_id));
+        next = std::max(next, step.start_time_seconds + step.duration_seconds);
     }
-    return std::ceil(next / kTimelineSnapSeconds) * kTimelineSnapSeconds;
+    // Append directly at the previous end, including durations between grid marks.
+    return next;
 }
 
 double MainWindow::nextPositioningStart() const {
@@ -1099,6 +1123,7 @@ double MainWindow::nextPositioningStart() const {
 
 void MainWindow::clearDraft() {
     draft_ = {};
+    setDraftModified(false);
     drill_name_->setText("Untitled drill");
     refreshEditor();
 }
@@ -1114,16 +1139,22 @@ void MainWindow::loadSelectedDrill() {
         return;
     }
     draft_ = *drill;
+    setDraftModified(false);
     drill_name_->setText(QString::fromStdString(draft_.name));
     refreshEditor();
 }
 
-void MainWindow::saveDrill() {
+void MainWindow::setDraftModified(bool modified) {
+    draft_modified_ = modified;
+    start_button_->setText(modified ? "Save and start selected drill" : "Start selected drill");
+}
+
+bool MainWindow::saveDrill() {
     const QString name = drill_name_->text().trimmed();
     if (name.isEmpty()) {
         QMessageBox::warning(this, "Save drill", "Enter a drill name before saving.");
         drill_name_->setFocus();
-        return;
+        return false;
     }
 
     draft_.name = name.toStdString();
@@ -1140,12 +1171,14 @@ void MainWindow::saveDrill() {
 
     if (!drills_.saveDrill(draft_)) {
         showFailure("Save drill");
-        return;
+        return false;
     }
     const QString saved_id = QString::fromStdString(draft_.id);
     refreshSavedDrills();
     const int index = saved_drills_->findData(saved_id);
     if (index >= 0) saved_drills_->setCurrentIndex(index);
+    setDraftModified(false);
+    return true;
 }
 
 void MainWindow::refreshEditor() {
@@ -1153,17 +1186,25 @@ void MainWindow::refreshEditor() {
     double duration = 0.0;
     for (const auto& step : draft_.motion_steps) {
         duration = std::max(duration,
-                            step.start_time_seconds + movementDuration(step.movement_id));
+                            step.start_time_seconds + step.duration_seconds);
     }
     for (const auto& step : draft_.positioning_steps) {
         duration = std::max(duration,
                             step.start_time_seconds + step.duration_seconds);
     }
+    QString issue;
+    for (std::size_t i = 0; i < draft_.motion_steps.size(); ++i) {
+        const auto error = drills_.validateStep(draft_, draft_.motion_steps[i], i);
+        if (!error.empty()) {
+            issue = QString("  ·  Review motion %1 — %2").arg(i + 1).arg(QString::fromStdString(error));
+            break;
+        }
+    }
     timeline_summary_->setText(
         QString("%1 motions  ·  %2 positionings  ·  %3s total")
             .arg(draft_.motion_steps.size())
             .arg(draft_.positioning_steps.size())
-            .arg(duration, 0, 'f', 1));
+            .arg(duration, 0, 'g', 6) + issue);
 }
 
 void MainWindow::refreshSavedDrills() {
@@ -1195,6 +1236,31 @@ void MainWindow::refreshStatus() {
             .arg(status.power.charge_percent, 0, 'f', 1)
             .arg(status.health.healthy ? "Healthy" : "Fault")
             .arg(QString::fromStdString(status.last_error.empty() ? "None" : status.last_error)));
+    if (!status.timing_warnings.empty()) {
+        QStringList rows;
+        for (const auto& warning : status.timing_warnings) {
+            QString row = QString("%1 %2 %3 — dispatched at %4 s (planned %5 s), requested duration %6 s, app observed %7 s")
+                .arg(QString::fromStdString(warning.lane)).arg(warning.step_number)
+                .arg(movementLabel(warning.movement_id)).arg(warning.observed_start, 0, 'f', 3)
+                .arg(warning.scheduled_start, 0, 'f', 3).arg(warning.requested_duration, 0, 'f', 3)
+                .arg(warning.observed_duration, 0, 'f', 3);
+            if (warning.backend_duration)
+                row += QString(" · backend measured %1 s").arg(*warning.backend_duration, 0, 'f', 3);
+            if (warning.held_next_step) row += " · next step waited";
+            rows << row;
+        }
+        const QString report = rows.join('\n');
+        status_->setText(status_->text() + "\n\nCOMPLETED DRILL TIMING\n" + report);
+        if (reported_run_ != status.run_number) {
+            reported_run_ = status.run_number;
+            auto* notice = new QMessageBox(QMessageBox::Warning, "Drill completed",
+                QString("%1 step(s) had timing differences.").arg(rows.size()), QMessageBox::Ok, this);
+            notice->setInformativeText("Observed timings are available in Robot status.");
+            notice->setDetailedText(report);
+            notice->setAttribute(Qt::WA_DeleteOnClose);
+            notice->show();
+        }
+    }
 }
 
 void MainWindow::selectPage(int index) {

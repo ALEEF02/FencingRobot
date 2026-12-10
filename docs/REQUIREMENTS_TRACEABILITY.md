@@ -4,8 +4,8 @@ This is a **starter map, not a compliance claim**. The project requirements use 
 
 | Requirement(s) | Intended component(s) | Starter coverage |
 |---|---|---|
-| `reqUserCreateDrills`, `reqUserPerformDrills`, `reqFunctionalDrillSequence` | ForManagingDrills, MainWindow, Drill manager/orchestrator | Demo sequence builder and simulated playback only |
-| `reqUserAxialMovement` | DrillStep axial profile, ForExecutingRobotMotion | Profile conveyed to fake backend; no wheels or sync verification |
+| `reqUserCreateDrills`, `reqUserPerformDrills`, `reqFunctionalDrillSequence` | ForManagingDrills, MainWindow, Drill manager/orchestrator | Composer supports per-occurrence motion duration, disjoint blocks on each lane, and saving and reloading a drill. Core and Qt tests exercise scheduled playback with simulated time. |
+| `reqUserAxialMovement` | Independent positioning steps, ForExecutingRobotMotion | Simulation tests cover a positioning step spanning two motions, lane-local resizing, and pausing with only positioning active. Physical timing is unverified. |
 | `reqUserRotationalMovement`, `reqSystemMobileBaseCapability` | ForDrillOperation, motion adapter | Method signature only; no 360-degree/2s or speed test |
 | `reqUserRemoteDrillControl`, `reqUserRemoteDistanceOverride`, `reqSystemRemoteInterface` | ForDrillOperation, future remote driving adapter | Core methods; wireless remote and 6m/0.5s tests missing |
 | `reqUserEmergencyStop`, `reqSystemEmergencyStopBehavior` | Safety coordinator, ForEnteringSafePowerState | Demo latch ONLY; physical safety and precise semantics unresolved |

@@ -79,7 +79,9 @@ component "Fencing Robot Application\n<<technology-agnostic application>>" as Ap
     pAuthorMovements --> MovementAuthoring
 
     ' Internal collaboration
-    DrillManager --> MotionOrchestrator : execute / pause / resume / restart
+    DrillManager --> MovementLibrary : motion IDs and min/default/max durations
+    DrillManager --> pExecuteMotion : check requested durations before start
+    DrillManager --> MotionOrchestrator : validated schedule / pause / resume / restart
     MotionOrchestrator --> MovementLibrary : resolve movement + en-garde transition
     MotionOrchestrator --> SafetyCoordinator : authorize execution
     SafetyCoordinator --> EnergyEstimator : verify required energy
@@ -89,7 +91,7 @@ component "Fencing Robot Application\n<<technology-agnostic application>>" as Ap
     ' Driven-port routing
     MotionOrchestrator --> pExecuteMotion
     Maintenance --> pCalibrateMotion
-    DrillManager --> pPersistData : drills
+    DrillManager --> pPersistData : drills with timed steps in independent lanes
     MovementLibrary --> pPersistData : movements / transitions
     Maintenance --> pPersistData : calibration / configuration
     SafetyCoordinator --> pReadPower

@@ -66,6 +66,13 @@ if(FENCING_BUILD_TESTS)
     target_link_libraries(fencing_adapter_tests PRIVATE fencing_core fencing_adapters SQLite::SQLite3)
     add_test(NAME adapter_tests COMMAND fencing_adapter_tests)
 
+    if(TARGET fencing_robot_ui)
+        add_executable(fencing_composer_tests tests/ComposerTests.cpp src/ui/MainWindow.cpp)
+        target_link_libraries(fencing_composer_tests PRIVATE fencing_adapters Qt6::Widgets)
+        add_test(NAME composer_tests COMMAND fencing_composer_tests -platform offscreen)
+        set_tests_properties(composer_tests PROPERTIES TIMEOUT 20)
+    endif()
+
     if(Qt6Core_FOUND)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)

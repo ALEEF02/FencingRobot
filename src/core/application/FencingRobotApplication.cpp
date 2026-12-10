@@ -1,4 +1,5 @@
 #include "core/application/FencingRobotApplication.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -9,20 +10,20 @@ namespace {
 
 const std::array<domain::MovementDefinition, 7>& initialMovementLibrary() {
 	static const std::array<domain::MovementDefinition, 7> movements{{
-		{.id = "parry_3", .display_name = "Parry 3", .duration_seconds = 3.0,
-		 .built_in = true},
-		{.id = "parry_4", .display_name = "Parry 4", .duration_seconds = 3.0,
-		 .built_in = true},
-		{.id = "parry_5", .display_name = "Parry 5", .duration_seconds = 3.0,
-		 .built_in = true},
-		{.id = "cut_3", .display_name = "Cut 3", .duration_seconds = 1.5,
-		 .built_in = true},
-		{.id = "cut_4", .display_name = "Cut 4", .duration_seconds = 1.5,
-		 .built_in = true},
-		{.id = "cut_5", .display_name = "Cut 5", .duration_seconds = 1.5,
-		 .built_in = true},
-		{.id = "en_garde", .display_name = "En Garde", .duration_seconds = 1.0,
-		 .built_in = true},
+		{.id = "parry_3", .display_name = "Parry 3", .duration_seconds = 0.4,
+		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
+		{.id = "parry_4", .display_name = "Parry 4", .duration_seconds = 0.4,
+		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
+		{.id = "parry_5", .display_name = "Parry 5", .duration_seconds = 0.4,
+		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
+		{.id = "cut_3", .display_name = "Cut 3", .duration_seconds = 0.5,
+		 .built_in = true, .minimum_duration_seconds = 0.4, .maximum_duration_seconds = 0.75},
+		{.id = "cut_4", .display_name = "Cut 4", .duration_seconds = 0.5,
+		 .built_in = true, .minimum_duration_seconds = 0.4, .maximum_duration_seconds = 0.75},
+		{.id = "cut_5", .display_name = "Cut 5", .duration_seconds = 0.5,
+		 .built_in = true, .minimum_duration_seconds = 0.4, .maximum_duration_seconds = 0.75},
+		{.id = "en_garde", .display_name = "En Garde", .duration_seconds = 0.5,
+		 .built_in = true, .minimum_duration_seconds = 0.4, .maximum_duration_seconds = 0.5},
 	}};
 	return movements;
 }
@@ -34,20 +35,45 @@ void seedInitialData(ports::driven::ForPersistingRobotData& data) {
 			throw std::runtime_error("Unable to store initial movement: " + movement.id);
 	}
 
+	const auto& motions = initialMovementLibrary();
+
 	if (!data.findDrill("sample")) {
 		const domain::Drill sample{
 			.id = "sample",
 			.name = "Sample drill",
 			.motion_steps = {
-				{"cut_3", 0.0},
-				{"parry_5", 1.5},
-				{"en_garde", 6.0},
-				{"cut_4", 10.0},
+				{"cut_3", 0.0, std::ranges::find(motions, "cut_3", &domain::MovementDefinition::id)->duration_seconds},
+				{"parry_5", std::ranges::find(motions, "cut_3", &domain::MovementDefinition::id)->duration_seconds, std::ranges::find(motions, "parry_5", &domain::MovementDefinition::id)->duration_seconds},
+				{"en_garde", std::ranges::find(motions, "cut_3", &domain::MovementDefinition::id)->duration_seconds + std::ranges::find(motions, "parry_5", &domain::MovementDefinition::id)->duration_seconds + 0.5, std::ranges::find(motions, "en_garde", &domain::MovementDefinition::id)->duration_seconds},
+				{"cut_4", std::ranges::find(motions, "cut_3", &domain::MovementDefinition::id)->duration_seconds + std::ranges::find(motions, "parry_5", &domain::MovementDefinition::id)->duration_seconds + 0.5 + std::ranges::find(motions, "en_garde", &domain::MovementDefinition::id)->duration_seconds, std::ranges::find(motions, "cut_4", &domain::MovementDefinition::id)->duration_seconds},
 			},
+			.positioning_steps = {
+				{0.0, 0.5, 1.0},
+				{1.5, -1.0, 0.5},
+			}
 		};
 		if (!data.saveDrill(sample))
 			throw std::runtime_error("Unable to store the initial sample drill");
 	}
+}
+
+// Compare half-open intervals at the editor's millisecond precision.
+template <typename Step>
+std::string checkInterval(const std::vector<Step>& lane, const Step& step,
+						  std::optional<std::size_t> replacing, const char* name) {
+	const double start = std::round(step.start_time_seconds * 1000);
+	const double end = std::round((step.start_time_seconds + step.duration_seconds) * 1000);
+	if (!std::isfinite(start) || !std::isfinite(end) || step.start_time_seconds < 0 || end <= start)
+		return std::string("Invalid ") + name + " interval";
+	for (std::size_t i = 0; i < lane.size(); ++i) {
+		if (i == replacing) continue;
+		const auto& other = lane[i];
+		const double other_start = std::round(other.start_time_seconds * 1000);
+		const double other_end = std::round((other.start_time_seconds + other.duration_seconds) * 1000);
+		if (start < other_end && other_start < end)
+			return std::string("Overlaps ") + name + " step " + std::to_string(i + 1);
+	}
+	return {};
 }
 
 } // namespace
@@ -58,11 +84,22 @@ FencingRobotApplication::FencingRobotApplication(
 	ports::driven::ForPersistingRobotData& data,
 	ports::driven::ForReadingPowerState& power,
 	ports::driven::ForReadingHardwareHealth& health,
-	ports::driven::ForEnteringSafePowerState& safe_power)
+	ports::driven::ForEnteringSafePowerState& safe_power,
+	MotionOrchestrator::Now now)
 	: motion_(motion), calibration_(calibration), data_(data), power_(power),
-	  health_(health), safe_power_(safe_power), orchestrator_(motion),
+	  health_(health), safe_power_(safe_power), orchestrator_(motion, std::move(now)),
 	  config_(data.loadConfiguration()) {
 	seedInitialData(data_);
+	movements_ = data_.listMovements();
+	const auto& built_ins = initialMovementLibrary();
+	for (auto& movement : movements_) {
+		const auto policy = std::ranges::find(built_ins, movement.id, &domain::MovementDefinition::id);
+		if (policy != built_ins.end()) {
+			movement.duration_seconds = policy->duration_seconds;
+			movement.minimum_duration_seconds = policy->minimum_duration_seconds;
+			movement.maximum_duration_seconds = policy->maximum_duration_seconds;
+		}
+	}
 }
 
 bool FencingRobotApplication::reject(std::string reason) {
@@ -75,48 +112,42 @@ std::vector<domain::Drill> FencingRobotApplication::listDrills() const {
 }
 
 std::vector<domain::MovementDefinition> FencingRobotApplication::listMovements() const {
-	return data_.listMovements();
+	return movements_;
+}
+
+std::string FencingRobotApplication::validateStep(const domain::Drill& drill,
+	const domain::MotionStep& step, std::optional<std::size_t> replacing) const {
+	const auto movement = std::ranges::find(movements_, step.movement_id, &domain::MovementDefinition::id);
+	if (movement == movements_.end()) return "Unknown movement: " + step.movement_id;
+	if (!std::isfinite(step.duration_seconds) ||
+		step.duration_seconds < movement->minimum_duration_seconds - 1e-9 ||
+		step.duration_seconds > movement->maximum_duration_seconds + 1e-9)
+		return movement->display_name + " duration is outside its permitted range";
+	return checkInterval(drill.motion_steps, step, replacing, "motion");
+}
+
+std::string FencingRobotApplication::validateStep(const domain::Drill& drill,
+	const domain::PositioningStep& step, std::optional<std::size_t> replacing) const {
+	if (!std::isfinite(step.speed_mps) || step.speed_mps == 0) return "Invalid positioning speed";
+	return checkInterval(drill.positioning_steps, step, replacing, "positioning");
+}
+
+std::string FencingRobotApplication::validateDrill(const domain::Drill& drill) const {
+	if (drill.id.empty() || drill.name.empty() || drill.motion_steps.empty())
+		return "Drill needs an id, name, and at least one motion step";
+	for (std::size_t i = 0; i < drill.motion_steps.size(); ++i) {
+		const auto issue = validateStep(drill, drill.motion_steps[i], i);
+		if (!issue.empty()) return "Motion step " + std::to_string(i + 1) + ": " + issue;
+	}
+	for (std::size_t i = 0; i < drill.positioning_steps.size(); ++i) {
+		const auto issue = validateStep(drill, drill.positioning_steps[i], i);
+		if (!issue.empty()) return "Positioning step " + std::to_string(i + 1) + ": " + issue;
+	}
+	return {};
 }
 
 bool FencingRobotApplication::saveDrill(const domain::Drill& drill) {
-	if (drill.id.empty() || drill.name.empty() || drill.motion_steps.empty())
-		return reject("Drill needs an id, name, and at least one motion step");
-
-	for (std::size_t i = 0; i < drill.motion_steps.size(); ++i) {
-		const auto& step = drill.motion_steps[i];
-		if (!data_.findMovement(step.movement_id)) return reject("Unknown movement: " + step.movement_id);
-		const auto& movement = data_.findMovement(step.movement_id);
-		if (!std::isfinite(step.start_time_seconds) || !std::isfinite(movement->duration_seconds) ||
-		movement->duration_seconds <= 0)
-			return reject("Invalid motion step timing");
-		const double start = step.start_time_seconds;
-		const double end = start + movement->duration_seconds;
-		for (std::size_t j = 0; j < i; ++j) {
-			const auto& other = drill.motion_steps[j];
-			const auto& otherMovement = data_.findMovement(other.movement_id);
-			const double other_end = other.start_time_seconds + otherMovement->duration_seconds;
-			if (start < other_end && other.start_time_seconds < end)
-				return reject("Motion steps cannot overlap");
-		}
-	}
-
-	for (std::size_t i = 0; i < drill.positioning_steps.size(); ++i) {
-		const auto& step = drill.positioning_steps[i];
-		if (!std::isfinite(step.speed_mps))
-			return reject("Invalid positioning speed");
-		if (!std::isfinite(step.start_time_seconds) || !std::isfinite(step.duration_seconds) ||
-			step.duration_seconds <= 0)
-			return reject("Invalid positioning step timing");
-		const double start = step.start_time_seconds;
-		const double end = start + step.duration_seconds;
-		for (std::size_t j = 0; j < i; ++j) {
-			const auto& other = drill.positioning_steps[j];
-			const double other_end = other.start_time_seconds + other.duration_seconds;
-			if (start < other_end && other.start_time_seconds < end)
-				return reject("Positioning steps cannot overlap");
-		}
-	}
-
+	if (auto issue = validateDrill(drill); !issue.empty()) return reject(issue);
 	if (!data_.saveDrill(drill)) return reject("Unable to store drill");
 	last_error_.clear();
 	return true;
@@ -127,6 +158,7 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 		return reject("Emergency stop latched; reset procedure not implemented");
 	auto drill = data_.findDrill(id);
 	if (!drill) return reject("Drill not found");
+	if (auto issue = validateDrill(*drill); !issue.empty()) return reject(issue);
 	if (!config_.calibrated || config_.handedness == domain::Handedness::Unknown)
 		return reject("Robot requires calibrated motors and valid handedness");
 	if (!health_.readHealth().healthy) return reject("Hardware health check failed");
@@ -138,8 +170,14 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 	const double demo_estimated_joules = static_cast<double>(drill->motion_steps.size()) * 10.0;
 	if (power.available_energy_joules < demo_estimated_joules)
 		return reject("Insufficient simulated energy");
-	if (!orchestrator_.start(*drill, config_.handedness, data_))
-		return reject("Motion backend rejected drill");
+	if (!isIdleForManualControl()) return reject("A drill is already active");
+	std::vector<domain::MotionPlan> plans;
+	for (const auto& step : drill->motion_steps) {
+		const auto movement = std::ranges::find(movements_, step.movement_id, &domain::MovementDefinition::id);
+		plans.push_back({*movement, config_.handedness, step.duration_seconds});
+	}
+	if (auto issue = motion_.checkTiming(plans); !issue.empty()) return reject(issue);
+	if (!orchestrator_.start(*drill, std::move(plans))) return reject("Motion backend rejected drill");
 	last_drill_id_ = id;
 	last_error_.clear();
 	return true;
@@ -215,7 +253,8 @@ bool FencingRobotApplication::calibrateRobot() {
 }
 domain::RobotConfiguration FencingRobotApplication::configuration() const { return config_; }
 domain::RobotStatus FencingRobotApplication::checkRobotStatus() const {
-	return {drillState(), power_.readPower(), health_.readHealth(), config_, last_error_};
+	return {drillState(), power_.readPower(), health_.readHealth(), config_, last_error_,
+			orchestrator_.runNumber(), orchestrator_.completedWarnings()};
 }
 bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& movement) {
 	// TODO(reqFunctionalCreateMoves): implement range, collision, start/end,

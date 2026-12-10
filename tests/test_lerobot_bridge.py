@@ -182,6 +182,11 @@ class BridgeControllerTests(unittest.TestCase):
         states = [(message.get("channel"), message.get("state")) for message in self.messages]
         self.assertIn(("positioning", "succeeded"), states)
         self.assertIn(("motion", "succeeded"), states)
+        completed = {m["channel"]: m for m in self.messages if m.get("state") == "succeeded"}
+        starts = {m["channel"]: m for m in self.messages if m.get("state") == "running"}
+        for lane, elapsed in (("motion", 2.1), ("positioning", 1.1)):
+            self.assertEqual(completed[lane]["request_id"], starts[lane]["request_id"])
+            self.assertAlmostEqual(completed[lane]["elapsed_s"], elapsed)
 
     def test_left_alias_and_pause_freeze_elapsed_time(self):
         self.request(
@@ -200,6 +205,12 @@ class BridgeControllerTests(unittest.TestCase):
         self.assertAlmostEqual(self.robot.actions[-1]["joint.pos"], 5.0)
         self.assertIsNotNone(self.controller.positioning)
         self.assertEqual(self.robot.stop_calls, 1)
+        self.clock.now = 7.2
+        self.controller.tick()
+        completed = [m for m in self.messages if m.get("state") == "succeeded"]
+        self.assertEqual(len(completed), 2)
+        for report in completed:
+            self.assertAlmostEqual(report["elapsed_s"], 2.2)
 
     def test_missing_hand_alias_is_rejected_before_motion(self):
         self.request(
@@ -210,6 +221,54 @@ class BridgeControllerTests(unittest.TestCase):
         )
         self.assertIsNone(self.controller.motion)
         self.assertFalse(self.messages[-1]["accepted"])
+
+    def test_native_duration_check_identifies_occurrence_without_starting(self):
+        step = dict(movement_id="cut_3", handedness="left", default_duration_s=1.5,
+                    requested_duration_s=2.0)
+        self.request("check_timing", steps=[step, {**step, "requested_duration_s": 1.5}])
+        self.assertFalse(self.messages[-1]["accepted"])
+        self.assertIn("Motion step 2", self.messages[-1]["error"])
+        self.assertIn("2 s", self.messages[-1]["error"])
+        self.assertIsNone(self.controller.motion)
+        self.assertEqual(self.robot.actions, [])
+
+    def test_dry_run_observes_requested_duration(self):
+        self.controller.hardware_enabled = False
+        for requested in (1.1, 3.3):
+            step = dict(movement_id="cut_3", handedness="right", default_duration_s=1.5,
+                        requested_duration_s=requested)
+            self.request("check_timing", steps=[step])
+            self.assertTrue(self.messages[-1]["accepted"])
+            self.request("start_motion", **step)
+            self.clock.now += requested - 0.01
+            self.controller.tick()
+            self.assertIsNotNone(self.controller.motion)
+            self.clock.now += 0.011
+            self.controller.tick()
+            self.assertIsNone(self.controller.motion)
+            completed = self.messages[-1]
+            self.assertEqual(completed["state"], "succeeded")
+            self.assertAlmostEqual(completed["elapsed_s"], requested + 0.001)
+        self.assertEqual(self.robot.actions, [])
+
+    def test_elapsed_includes_final_observation(self):
+        self.request("start_motion", movement_id="cut_3", handedness="right", default_duration_s=2)
+        def delayed_observation():
+            self.clock.now += 0.25
+            return dict(self.robot.arm.observation)
+        self.robot.arm.get_observation = delayed_observation
+        self.clock.now = 2.0
+        self.controller.tick()
+        self.assertEqual(self.messages[-1]["state"], "succeeded")
+        self.assertAlmostEqual(self.messages[-1]["elapsed_s"], 2.25)
+
+    def test_timeout_reports_elapsed_as_a_failure(self):
+        self.request("start_motion", movement_id="cut_3", handedness="right", default_duration_s=2)
+        self.robot.arm.get_observation = lambda: {"joint.pos": 0.0}
+        self.clock.now = 3.1
+        self.controller.tick()
+        self.assertEqual(self.messages[-1]["state"], "failed")
+        self.assertAlmostEqual(self.messages[-1]["elapsed_s"], 3.1)
 
     def test_cancel_and_cleanup_stop_hardware(self):
         self.request("start_positioning", speed_mps=-0.1, duration_s=2.0)

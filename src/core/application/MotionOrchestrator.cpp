@@ -1,35 +1,21 @@
 #include "core/application/MotionOrchestrator.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 namespace fencing::application {
 
 bool MotionOrchestrator::start(
-    const domain::Drill& drill, domain::Handedness handedness,
-    const ports::driven::ForPersistingRobotData& data) {
-    if (state_ == domain::DrillState::Running ||
-        state_ == domain::DrillState::Paused ||
-        state_ == domain::DrillState::EmergencyStopped ||
-        drill.motion_steps.empty()) {
-        return false;
-    }
+    const domain::Drill& drill, std::vector<domain::MotionPlan> plans) {
+    if (state_ == domain::DrillState::Running || state_ == domain::DrillState::Paused ||
+        state_ == domain::DrillState::EmergencyStopped || drill.motion_steps.empty() ||
+        plans.size() != drill.motion_steps.size()) return false;
 
-    // Build temporary schedules first. If a movement cannot be resolved, the
-    // currently stored schedule is left untouched.
     std::vector<ScheduledMotion> motions;
-    motions.reserve(drill.motion_steps.size());
-
-    for (const auto& step : drill.motion_steps) {
-        auto movement = data.findMovement(step.movement_id);
-        if (!movement) return false;
-
-        motions.push_back({
-            .timing = step,
-            .plan = {.blade_movement = std::move(*movement),
-                     .handedness = handedness},
-        });
-    }
+    motions.reserve(plans.size());
+    for (std::size_t i = 0; i < plans.size(); ++i)
+        motions.push_back({drill.motion_steps[i], std::move(plans[i])});
     // Keeping each timeline ordered makes finding the next due step simple.
     std::ranges::sort(motions, {}, [](const ScheduledMotion& scheduled) {
         return scheduled.timing.start_time_seconds;
@@ -44,12 +30,14 @@ bool MotionOrchestrator::start(
         return scheduled.step.start_time_seconds;
     });
 
+    warnings_.clear();
+    ++run_number_;
     motions_ = std::move(motions);
     positionings_ = std::move(positionings);
     active_motion_index_.reset();
     active_positioning_index_.reset();
     elapsed_before_pause_ = Clock::duration::zero();
-    last_resumed_at_ = Clock::now();
+    last_resumed_at_ = now_();
     state_ = domain::DrillState::Running;
 
     // This also starts any steps whose start time is zero.
@@ -61,7 +49,7 @@ bool MotionOrchestrator::start(
 double MotionOrchestrator::elapsedSeconds() const {
     auto elapsed = elapsed_before_pause_;
     if (state_ == domain::DrillState::Running) {
-        elapsed += Clock::now() - last_resumed_at_;
+        elapsed += now_() - last_resumed_at_;
     }
     return std::chrono::duration<double>(elapsed).count();
 }
@@ -70,13 +58,17 @@ void MotionOrchestrator::tickMotionTimeline(double elapsed_seconds) {
     // First update the motion that is already running, if there is one.
     if (active_motion_index_) {
         auto& active = motions_[*active_motion_index_];
-        switch (motion_.pollMotion()) {
+        const auto feedback = motion_.pollMotionFeedback();
+        switch (feedback.state) {
             case domain::ExecutionState::Succeeded:
+                recordTiming("Motion", *active_motion_index_, active.timing.movement_id,
+                             active.timing.start_time_seconds, active.timing.duration_seconds,
+                             active.observed_start, elapsed_seconds, active.held_next_step, feedback.elapsed_seconds);
                 active.state = StepState::Completed;
                 active_motion_index_.reset();
                 break;
             case domain::ExecutionState::Failed:
-                state_ = domain::DrillState::Failed;
+                failDrill();
                 return;
             case domain::ExecutionState::Idle:
                 // Ignore an unexpected Idle result for now. The scheduled
@@ -90,7 +82,12 @@ void MotionOrchestrator::tickMotionTimeline(double elapsed_seconds) {
     }
 
     // The application rejects overlapping motion steps, so at most one motion is active.
-    if (active_motion_index_) return;
+    if (active_motion_index_) {
+        const auto index = *active_motion_index_;
+        if (index + 1 < motions_.size() && motions_[index + 1].timing.start_time_seconds <= elapsed_seconds)
+            motions_[index].held_next_step = true;
+        return;
+    }
 
     const auto due = std::ranges::find_if(motions_, [elapsed_seconds](const auto& scheduled) {
         return scheduled.state == StepState::Pending &&
@@ -102,10 +99,11 @@ void MotionOrchestrator::tickMotionTimeline(double elapsed_seconds) {
     // Because the schedule is sorted, later overdue motions will follow in
     // order and each will still run to completion.
     if (!motion_.start(due->plan)) {
-        state_ = domain::DrillState::Failed;
+        failDrill();
         return;
     }
 
+    due->observed_start = elapsed_seconds;
     due->state = StepState::Running;
     active_motion_index_ = static_cast<std::size_t>(due - motions_.begin());
 }
@@ -114,13 +112,17 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
     // First update the positioning that is already running, if there is one.
     if (active_positioning_index_) {
         auto& active = positionings_[*active_positioning_index_];
-        switch (motion_.pollPositioning()) {
+        const auto feedback = motion_.pollPositioningFeedback();
+        switch (feedback.state) {
             case domain::ExecutionState::Succeeded:
+                recordTiming("Positioning", *active_positioning_index_, {},
+                             active.step.start_time_seconds, active.step.duration_seconds,
+                             active.observed_start, elapsed_seconds, active.held_next_step, feedback.elapsed_seconds);
                 active.state = StepState::Completed;
                 active_positioning_index_.reset();
                 break;
             case domain::ExecutionState::Failed:
-                state_ = domain::DrillState::Failed;
+                failDrill();
                 return;
             case domain::ExecutionState::Idle:
                 // Ignore an unexpected Idle result for now. The scheduled
@@ -134,7 +136,12 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
     }
 
     // The application rejects overlapping positioning steps, so at most one positioning is active.
-    if (active_positioning_index_) return;
+    if (active_positioning_index_) {
+        const auto index = *active_positioning_index_;
+        if (index + 1 < positionings_.size() && positionings_[index + 1].step.start_time_seconds <= elapsed_seconds)
+            positionings_[index].held_next_step = true;
+        return;
+    }
 
     const auto due = std::ranges::find_if(positionings_, [elapsed_seconds](const auto& scheduled) {
         return scheduled.state == StepState::Pending &&
@@ -146,12 +153,33 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
     // Because the schedule is sorted, later overdue positionings will follow
     // in order and each will still run to completion.
     if (!motion_.start(due->step)) {
-        state_ = domain::DrillState::Failed;
+        failDrill();
         return;
     }
 
+    due->observed_start = elapsed_seconds;
     due->state = StepState::Running;
     active_positioning_index_ = static_cast<std::size_t>(due - positionings_.begin());
+}
+
+void MotionOrchestrator::failDrill() {
+    (void)motion_.cancel();
+    state_ = domain::DrillState::Failed;
+}
+
+void MotionOrchestrator::recordTiming(const char* lane, std::size_t index, const std::string& movement,
+    double scheduled, double duration, double started, double finished, bool held,
+    std::optional<double> backend_duration) {
+    // Both host schedule deviations and backend execution deviations are reportable.
+    constexpr double tolerance_seconds = 0.1;
+    const double observed_duration = finished - started;
+    if (held || (backend_duration && std::abs(*backend_duration - duration) > tolerance_seconds) ||
+        started - scheduled > tolerance_seconds ||
+        std::abs(finished - (scheduled + duration)) > tolerance_seconds ||
+        std::abs(observed_duration - duration) > tolerance_seconds) {
+        warnings_.push_back({lane, index + 1, movement, scheduled, started,
+                             duration, observed_duration, held, backend_duration});
+    }
 }
 
 bool MotionOrchestrator::timelinesComplete() const {
@@ -178,12 +206,9 @@ void MotionOrchestrator::tick() {
 bool MotionOrchestrator::pause() {
     if (state_ != domain::DrillState::Running) return false;
 
-    // An empty part of the timeline can be paused without asking an idle
-    // backend to pause. Add the equivalent positioning call when its port is
-    // introduced; consider rollback if one backend pauses and the other fails.
-    if (active_motion_index_ && !motion_.pause()) return false;
+    if ((active_motion_index_ || active_positioning_index_) && !motion_.pause()) return false;
 
-    elapsed_before_pause_ += Clock::now() - last_resumed_at_;
+    elapsed_before_pause_ += now_() - last_resumed_at_;
     state_ = domain::DrillState::Paused;
     return true;
 }
@@ -191,10 +216,9 @@ bool MotionOrchestrator::pause() {
 bool MotionOrchestrator::resume() {
     if (state_ != domain::DrillState::Paused) return false;
 
-    // Add the independent positioning resume beside this call.
-    if (active_motion_index_ && !motion_.resume()) return false;
+    if ((active_motion_index_ || active_positioning_index_) && !motion_.resume()) return false;
 
-    last_resumed_at_ = Clock::now();
+    last_resumed_at_ = now_();
     state_ = domain::DrillState::Running;
     return true;
 }

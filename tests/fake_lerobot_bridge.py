@@ -24,10 +24,11 @@ def heartbeat_loop(enabled):
         emit({"type": "heartbeat"})
 
 
-def complete_later(channel, delay):
+def complete_later(channel, delay, request_id, elapsed):
     def complete():
         if not stopping.is_set():
-            emit({"type": "state", "channel": channel, "state": "succeeded"})
+            emit({"type": "state", "channel": channel, "state": "succeeded",
+                  "request_id": request_id, "elapsed_s": elapsed})
 
     timer = threading.Timer(delay, complete)
     timer.daemon = True
@@ -46,10 +47,17 @@ def main():
         daemon=True,
     ).start()
 
+    previous_motion_id = None
     for line in sys.stdin:
         request = json.loads(line)
         operation = request.get("op")
         request_id = request.get("request_id")
+        if operation == "check_timing":
+            steps = request["steps"]
+            supported = all(step["requested_duration_s"] > 0 for step in steps)
+            emit({"type": "response", "request_id": request_id, "accepted": supported,
+                  "error": "Unsupported duration" if not supported else ""})
+            continue
         if operation == "shutdown":
             emit({"type": "response", "request_id": request_id, "accepted": True})
             stopping.set()
@@ -73,15 +81,25 @@ def main():
 
         emit({"type": "response", "request_id": request_id, "accepted": True})
         if operation == "start_motion":
-            emit({"type": "state", "channel": "motion", "state": "running"})
+            if args.mode == "stale" and previous_motion_id:
+                emit({"type": "state", "channel": "motion", "state": "succeeded",
+                      "request_id": previous_motion_id, "elapsed_s": 999})
+                # Let the adapter poll after receiving the stale result.
+                time.sleep(0.12)
+            previous_motion_id = request_id
+            emit({"type": "state", "channel": "motion", "state": "running", "request_id": request_id})
             if args.mode != "no-heartbeat":
-                complete_later("motion", 0.08)
+                if args.mode == "legacy":
+                    emit({"type": "state", "channel": "motion", "state": "succeeded"})
+                else:
+                    elapsed = -1 if args.mode == "invalid-elapsed" else 1.73
+                    complete_later("motion", 0.08, request_id, elapsed)
         elif operation == "start_positioning":
             emit({"type": "state", "channel": "positioning", "state": "running"})
-            complete_later("positioning", 0.18)
+            complete_later("positioning", 0.18, request_id, 0.51)
         elif operation == "cancel":
-            emit({"type": "state", "channel": "motion", "state": "idle"})
-            emit({"type": "state", "channel": "positioning", "state": "idle"})
+            emit({"type": "state", "channel": "motion", "state": "idle", "request_id": request_id})
+            emit({"type": "state", "channel": "positioning", "state": "idle", "request_id": request_id})
 
 
 if __name__ == "__main__":

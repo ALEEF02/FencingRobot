@@ -1,6 +1,8 @@
 #pragma once
 #include "core/ports/driven/ForExecutingRobotMotion.hpp"
 #include <chrono>
+#include <functional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -8,10 +10,14 @@ namespace fencing::adapters {
 // DEMO/TEST ONLY. No GPIO, actuator, ROS 2, or LeRobot interaction.
 class SimulatedMotionAdapter final : public ports::driven::ForExecutingRobotMotion {
 public:
+    using Clock = std::chrono::steady_clock;
+    explicit SimulatedMotionAdapter(std::function<Clock::time_point()> now = Clock::now)
+        : now_(std::move(now)) {}
+    std::string checkTiming(const std::vector<domain::MotionPlan>& plans) override;
     bool start(const domain::MotionPlan& plan) override;
     bool start(const domain::PositioningStep& step) override;
-    domain::ExecutionState pollMotion() override;
-    domain::ExecutionState pollPositioning() override;
+    domain::ExecutionFeedback pollMotionFeedback() override;
+    domain::ExecutionFeedback pollPositioningFeedback() override;
     bool pause() override;
     bool resume() override;
     bool cancel() override;
@@ -20,13 +26,15 @@ public:
     const std::vector<std::string>& startedMovements() const { return started_; }
 private:
     struct Channel {
-        domain::ExecutionState state{domain::ExecutionState::Idle};
+        double duration_seconds{};
+        domain::ExecutionFeedback feedback;
         std::chrono::steady_clock::time_point began{};
         std::chrono::steady_clock::duration elapsed_before_pause{};
     };
 
-    domain::ExecutionState poll(Channel& channel);
+    domain::ExecutionFeedback poll(Channel& channel);
 
+    std::function<Clock::time_point()> now_;
     Channel motion_;
     Channel positioning_;
     bool paused_{false};
