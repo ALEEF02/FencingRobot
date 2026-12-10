@@ -222,15 +222,29 @@ class BridgeControllerTests(unittest.TestCase):
         self.assertIsNone(self.controller.motion)
         self.assertFalse(self.messages[-1]["accepted"])
 
-    def test_native_duration_check_identifies_occurrence_without_starting(self):
+    def test_requested_duration_is_allowed_for_hardware_playback(self):
         step = dict(movement_id="cut_3", handedness="left", default_duration_s=1.5,
                     requested_duration_s=2.0)
         self.request("check_timing", steps=[step, {**step, "requested_duration_s": 1.5}])
-        self.assertFalse(self.messages[-1]["accepted"])
-        self.assertIn("Motion step 2", self.messages[-1]["error"])
-        self.assertIn("2 s", self.messages[-1]["error"])
+        self.assertTrue(self.messages[-1]["accepted"])
         self.assertIsNone(self.controller.motion)
         self.assertEqual(self.robot.actions, [])
+
+    def test_hardware_playback_stretches_and_compresses_native_timeline(self):
+        for requested, expected_native_elapsed in ((4.0, 1.0), (1.0, 1.0)):
+            self.clock.now = 0.0
+            self.request(
+                "start_motion", movement_id="cut_3", handedness="right",
+                default_duration_s=1.5, requested_duration_s=requested,
+            )
+            self.clock.now = requested / 2.0
+            self.controller.tick()
+            self.assertAlmostEqual(
+                self.robot.actions[-1]["joint.pos"], expected_native_elapsed * 10.0
+            )
+            self.clock.now = requested
+            self.controller.tick()
+            self.assertIsNone(self.controller.motion)
 
     def test_dry_run_observes_requested_duration(self):
         self.controller.hardware_enabled = False

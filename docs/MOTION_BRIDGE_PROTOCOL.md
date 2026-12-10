@@ -33,7 +33,7 @@ Every request has a string `request_id`. The adapter supports:
 {"protocol":1,"request_id":"7","op":"shutdown"}
 ```
 
-The adapter calls `check_timing` before either lane starts. It resolves each recording for the selected hand and identifies the first unsupported occurrence in its response. Dry-run times occurrences using `requested_duration_s`. Hardware playback checks the request against the native duration within half a millisecond and repeats this check when loading the movement at start. A missing recording or a duration mismatch rejects the request.
+The adapter calls `check_timing` before either lane starts. It resolves each recording for the selected hand and identifies the first unavailable occurrence in its response. Both dry-run and hardware playback use `requested_duration_s` as the occurrence duration. Hardware playback remaps elapsed requested time to the recording's native timeline, stretching or compressing the prerecorded trajectory while preserving its start and final poses. A missing recording or invalid duration rejects the request.
 
 Motion and positioning are separate concurrent channels. `pause`, `resume`, and `cancel` affect both. Manual axial movement requires both channels to be idle. Manual rotation is rejected in C++ and has no bridge operation.
 
@@ -64,7 +64,7 @@ The completed-drill report compares the requested duration with both the backend
 
 ## Bridge execution rules
 
-The bridge loads `FencingRobotConfig` with the local LeRobot installation. At each control tick it combines the current arm target and wheel speeds into one `FencingRobot.send_action()` call. Saved recordings and timed keyframes retain their LeRobot duration; `default_duration_s` is used only by LeRobot for an untimed pose/keyframe sequence.
+The bridge loads `FencingRobotConfig` with the local LeRobot installation. At each control tick it combines the current arm target and wheel speeds into one `FencingRobot.send_action()` call. Saved recordings retain their native LeRobot duration internally, while playback maps that timeline to the requested occurrence duration. `default_duration_s` is used by LeRobot for an untimed pose/keyframe sequence and is not a hardware timing restriction.
 
 Movement IDs are resolved through separate `movement_aliases.left` and `movement_aliases.right` maps before actuation. Positioning speed is converted with `counts_per_metre`, and positioning stops after `duration_s`. Pause freezes every active channel clock, and pause or cancellation stops the wheels. EOF, signals, exceptions, and orderly shutdown also disconnect the hardware.
 

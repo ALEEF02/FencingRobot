@@ -108,6 +108,7 @@ class ActiveMotion:
     request_id: str | None
     move: object
     duration_s: float
+    native_duration_s: float
     source: dict[str, float]
     clock: ActivityClock
 
@@ -235,12 +236,10 @@ class BridgeController:
         requested = float(request.get("requested_duration_s", move.duration_s))
         if not math.isfinite(requested) or requested <= 0:
             raise ValueError("requested_duration_s must be finite and positive")
-        if self.hardware_enabled and not math.isclose(requested, move.duration_s, rel_tol=0, abs_tol=0.0005):
-            raise ValueError(
-                f"{movement_id} ({handedness}) requests {requested:g} s; "
-                f"the saved movement uses {move.duration_s:g} s"
-            )
-        return move, move.duration_s if self.hardware_enabled else requested
+        # A saved move is sampled on its native timeline below.  The requested
+        # duration is the timeline exposed to the application, so hardware can
+        # play the same recording faster or slower without changing its poses.
+        return move, requested
 
     def _start_motion(self, request: dict) -> None:
         if self.motion is not None:
@@ -255,7 +254,10 @@ class BridgeController:
             }
         else:
             source = {key: 0.0 for key in self.robot.arm.action_features}
-        self.motion = ActiveMotion(request.get("request_id"), move, duration, source, ActivityClock(self.clock()))
+        self.motion = ActiveMotion(
+            request.get("request_id"), move, duration, move.duration_s, source,
+            ActivityClock(self.clock())
+        )
         self._state("motion", "running", request_id=self.motion.request_id)
 
     def _start_positioning(self, request: dict) -> None:
@@ -337,8 +339,15 @@ class BridgeController:
     def _motion_target(self, now: float) -> dict[str, float] | None:
         if self.motion is None:
             return None
-        elapsed = min(self.motion.clock.elapsed(now), self.motion.move.duration_s)
-        return self.motion.move.sample(self.motion.source, elapsed)
+        elapsed = min(self.motion.clock.elapsed(now), self.motion.duration_s)
+        # Re-map requested time to the recording's native timeline.  This is
+        # equivalent to stretching/compressing the recording while preserving
+        # its spatial trajectory and final pose.
+        native_elapsed = min(
+            elapsed * self.motion.native_duration_s / self.motion.duration_s,
+            self.motion.native_duration_s,
+        )
+        return self.motion.move.sample(self.motion.source, native_elapsed)
 
     def _wheel_speeds(self, now: float) -> dict[str, int]:
         if self.manual is not None:
@@ -377,7 +386,7 @@ class BridgeController:
             self._end_motion("succeeded")
             return
         if self.motion.clock.elapsed(now) >= (
-            self.motion.move.duration_s + self.settings.arm_settle_timeout_s
+            self.motion.duration_s + self.settings.arm_settle_timeout_s
         ):
             self._end_motion("failed", "arm did not reach its saved target")
 
