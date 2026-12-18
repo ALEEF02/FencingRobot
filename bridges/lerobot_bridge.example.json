@@ -10,7 +10,9 @@
     "drive": {
       "port": "/dev/serial/by-id/replace-with-roboclaw",
       "max_speed": 500,
-      "command_timeout_s": 0.5
+      "command_timeout_s": 0.5,
+      "m1_sign": 1,
+      "m2_sign": 1
     }
   },
   "control_hz": 40.0,
