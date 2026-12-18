@@ -25,7 +25,7 @@ public:
     bool cancel();
     void latchEmergencyStop();
     domain::DrillState state() const { return state_; }
-    const std::string& startError() const { return start_error_; }
+    const std::string& failureReason() const { return failure_reason_; }
 
     std::size_t runNumber() const { return run_number_; }
     std::vector<domain::TimingWarning> completedWarnings() const {
@@ -55,7 +55,7 @@ private:
     void recordTiming(const char* lane, std::size_t index, const std::string& movement,
                       double scheduled, double duration, double started, double finished, bool held,
                       std::optional<double> backend_duration);
-    void failDrill();
+    void failDrill(std::string reason);
     void beginPlayback();
     double elapsedSeconds() const;
     void tickMotionTimeline(double elapsed_seconds);
@@ -66,7 +66,7 @@ private:
     ports::driven::ForExecutingRobotMotion& motion_;
     Now now_;
     std::size_t run_number_{};
-    std::string start_error_;
+    std::string failure_reason_;
     std::vector<domain::TimingWarning> warnings_;
     std::vector<ScheduledMotion> motions_;
     std::vector<ScheduledPositioning> positionings_;

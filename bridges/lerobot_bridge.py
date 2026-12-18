@@ -186,6 +186,7 @@ class BridgeController:
             else:
                 raise ValueError(f"unsupported operation: {operation!r}")
         except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
+            logger.warning("Rejected %s request_id=%s: %s", operation, request_id, error)
             self._respond(request_id, False, str(error))
             return
         self._respond(request_id, True)
@@ -273,8 +274,14 @@ class BridgeController:
         if not math.isfinite(duration_s) or duration_s <= 0:
             raise ValueError("duration_s must be finite and positive")
         speed_counts = round(speed_mps * self.settings.counts_per_metre)
-        if speed_counts == 0 or abs(speed_counts) > self.robot.config.drive.max_speed:
-            raise ValueError("positioning speed is outside the configured wheel limits")
+        limit = self.robot.config.drive.max_speed
+        if speed_counts == 0 or abs(speed_counts) > limit:
+            reason = "rounds to zero" if speed_counts == 0 else "exceeds the drive limit"
+            raise ValueError(
+                f"Positioning speed {speed_mps:g} m/s {reason} "
+                f"({speed_counts} counts/s at counts_per_metre={self.settings.counts_per_metre:g}, "
+                f"robot.drive.max_speed={limit} counts/s)"
+            )
         self.positioning = ActivePositioning(
             request.get("request_id"), speed_counts, duration_s, ActivityClock(self.clock())
         )
@@ -443,6 +450,7 @@ class BridgeController:
             message["elapsed_s"] = elapsed_s
         if error:
             message["error"] = error
+            logger.error("%s request_id=%s failed: %s", channel, request_id, error)
         self.emit(message)
 
 
@@ -470,6 +478,8 @@ def load_runtime(path: Path) -> tuple[FencingRobot, RuntimeSettings]:
 def run(config_path: Path, enable_hardware: bool) -> None:
     writer = ProtocolWriter()
     robot, settings = load_runtime(config_path)
+    logger.info("Loaded %s: counts_per_metre=%g, robot.drive.max_speed=%s counts/s",
+                config_path, settings.counts_per_metre, robot.config.drive.max_speed)
     calibrated = bool(robot.arm.calibration)
     hardware_enabled = enable_hardware and calibrated
     if enable_hardware and not calibrated:

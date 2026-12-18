@@ -83,6 +83,10 @@ def main():
             )
             continue
 
+        if operation == "start_positioning" and args.mode == "reject-positioning":
+            emit({"type": "response", "request_id": request_id, "accepted": False,
+                  "error": "drive limit exceeded (-599 counts/s, robot.drive.max_speed=500 counts/s)"})
+            continue
         if operation == "manual_axial" and args.mode == "reject-manual":
             emit({"type": "response", "request_id": request_id, "accepted": False,
                   "error": "manual rejected"})
@@ -96,6 +100,10 @@ def main():
                 time.sleep(0.12)
             previous_motion_id = request_id
             emit({"type": "state", "channel": "motion", "state": "running", "request_id": request_id})
+            if args.mode == "fail-motion":
+                emit({"type": "state", "channel": "motion", "state": "failed",
+                      "request_id": request_id, "error": "arm did not reach its saved target"})
+                continue
             if args.mode != "no-heartbeat":
                 if args.mode == "legacy":
                     emit({"type": "state", "channel": "motion", "state": "succeeded"})

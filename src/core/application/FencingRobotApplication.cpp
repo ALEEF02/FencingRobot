@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -183,9 +184,7 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 		plans.push_back({*movement, config_.handedness, step.duration_seconds});
 	}
 	if (!orchestrator_.start(*drill, std::move(plans))) {
-		const auto& error = orchestrator_.startError();
-		return reject(error.empty() ? "Motion backend rejected drill" : error,
-		              domain::CommandError::BackendUnavailable);
+		return reportDrillFailure(id);
 	}
 	if (drillState() == domain::DrillState::Starting) pending_drill_id_ = id;
 	else last_drill_id_ = id;
@@ -293,22 +292,31 @@ bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& mov
 	(void)movement;
 	return reject("Movement authoring not implemented (Could requirement)");
 }
+bool FencingRobotApplication::reportDrillFailure(const std::string& id) {
+	const auto& reason = orchestrator_.failureReason();
+	std::cerr << "Drill " << id << " failed: " << reason << '\n';
+	return reject(reason.empty() ? "Motion backend rejected drill" : reason,
+	              domain::CommandError::BackendUnavailable);
+}
+
 void FencingRobotApplication::tick() {
 	if (manual_state_ == domain::ExecutionState::Running) {
-		manual_state_ = motion_.pollManualFeedback().state;
-		if (manual_state_ == domain::ExecutionState::Failed)
-			reject("Manual movement failed", domain::CommandError::BackendUnavailable);
+		const auto feedback = motion_.pollManualFeedback();
+		manual_state_ = feedback.state;
+		if (manual_state_ == domain::ExecutionState::Failed) {
+			const auto message = feedback.error.empty() ? "Manual movement failed" :
+			                     "Manual movement failed: " + feedback.error;
+			reject(message, domain::CommandError::BackendUnavailable);
+		}
 	}
 	const auto previous = drillState();
 	orchestrator_.tick();
+	if (previous != drillState() && drillState() == domain::DrillState::Failed)
+		reportDrillFailure(previous == domain::DrillState::Starting ? pending_drill_id_ : last_drill_id_);
 	if (previous == domain::DrillState::Starting && drillState() != previous) {
 		if (drillState() == domain::DrillState::Running || drillState() == domain::DrillState::Completed)
 			last_drill_id_ = pending_drill_id_;
 		pending_drill_id_.clear();
-	}
-	if (previous != drillState() && drillState() == domain::DrillState::Failed) {
-		const auto& error = orchestrator_.startError();
-		reject(error.empty() ? "Drill execution failed" : error, domain::CommandError::BackendUnavailable);
 	}
 }
 } // namespace fencing::application

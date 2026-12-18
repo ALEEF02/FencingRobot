@@ -71,6 +71,7 @@ class FencingRobotApplication final :
             bool isIdleForManualControl() const;
             bool reject(std::string reason, domain::CommandError error = domain::CommandError::InvalidState);
             bool accepted();
+            bool reportDrillFailure(const std::string& id);
             std::string validateDrill(const domain::Drill& drill) const;
             std::vector<domain::MovementDefinition> movements_;
 

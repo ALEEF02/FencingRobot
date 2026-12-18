@@ -11,6 +11,8 @@ public:
     // Nonblocking start. poll() reports progression; implementation owns timing.
     virtual bool start(const domain::MotionPlan& plan) = 0;
     virtual bool start(const domain::PositioningStep& step) = 0;
+    // Immediate dispatch errors only. Asynchronous failures travel with their lane feedback.
+    virtual std::string lastError() const { return {}; }
     virtual domain::ExecutionFeedback pollMotionFeedback() = 0;
     virtual domain::ExecutionFeedback pollPositioningFeedback() = 0;
     virtual domain::ExecutionFeedback pollManualFeedback() = 0;

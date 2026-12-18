@@ -2,7 +2,7 @@ import importlib.util
 import sys
 import types
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -168,6 +168,23 @@ class BridgeControllerTests(unittest.TestCase):
             self.assertEqual(finished["state"], "succeeded")
             self.assertEqual(finished["request_id"], running["request_id"])
             self.assertAlmostEqual(finished["elapsed_s"], 0.1)
+
+    def test_positioning_rejection_logs_signed_counts_and_configured_limit(self):
+        self.controller.settings = replace(self.settings, counts_per_metre=1998.0)
+        for speed, counts in [(0.3, 599), (-0.3, -599), (0.0001, 0)]:
+            with self.subTest(speed=speed), self.assertLogs("fencing-bridge", "WARNING") as logs:
+                self.request("start_positioning", speed_mps=speed, duration_s=1.0)
+                reply = self.messages[-1]
+                self.assertFalse(reply["accepted"])
+                self.assertIsNone(self.controller.positioning)
+                self.assertIn(f"{speed} m/s", reply["error"])
+                self.assertIn(f"({counts} counts/s", reply["error"])
+                self.assertIn("counts_per_metre=1998", reply["error"])
+                self.assertIn("robot.drive.max_speed=500", reply["error"])
+                self.assertIn("rounds to zero" if not counts else "exceeds", reply["error"])
+                self.assertIn(f"start_positioning request_id={reply['request_id']}", logs.output[0])
+                self.assertIn(reply["error"], logs.output[0])
+        self.assertEqual(self.robot.actions, [])
 
     def test_combines_full_motion_and_positioning(self):
         self.request(

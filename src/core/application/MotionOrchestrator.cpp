@@ -2,9 +2,32 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <sstream>
 #include <utility>
 
 namespace fencing::application {
+namespace {
+
+std::string describeStep(std::size_t index, const domain::MotionStep& step) {
+    std::ostringstream text;
+    text << "Motion step " << index + 1 << " (" << step.movement_id << ", start "
+         << step.start_time_seconds << " s, duration " << step.duration_seconds << " s)";
+    return text.str();
+}
+
+std::string describeStep(std::size_t index, const domain::PositioningStep& step) {
+    std::ostringstream text;
+    text << "Positioning step " << index + 1 << " ("
+         << (step.speed_mps > 0 ? "forward" : "backward") << " " << step.speed_mps
+         << " m/s, start " << step.start_time_seconds << " s, duration " << step.duration_seconds << " s)";
+    return text.str();
+}
+
+std::string stepFailure(const std::string& step, const std::string& stage, const std::string& detail) {
+    return step + " " + stage + ": " + (detail.empty() ? "Backend supplied no further details" : detail);
+}
+
+} // namespace
 
 bool MotionOrchestrator::start(
     const domain::Drill& drill, std::vector<domain::MotionPlan> plans) {
@@ -13,10 +36,10 @@ bool MotionOrchestrator::start(
         state_ == domain::DrillState::EmergencyStopped || drill.motion_steps.empty() ||
         plans.size() != drill.motion_steps.size()) return false;
 
-    start_error_.clear();
+    failure_reason_.clear();
     const auto timing = motion_.checkTiming(plans);
     if (timing && !timing->empty()) {
-        start_error_ = *timing;
+        failure_reason_ = "Drill preflight failed: " + *timing;
         return false;
     }
     std::vector<ScheduledMotion> motions;
@@ -83,7 +106,8 @@ void MotionOrchestrator::tickMotionTimeline(double elapsed_seconds) {
                 active_motion_index_.reset();
                 break;
             case domain::ExecutionState::Failed:
-                failDrill();
+                failDrill(stepFailure(describeStep(*active_motion_index_, active.timing),
+                                      "failed", feedback.error));
                 return;
             case domain::ExecutionState::Idle:
                 // Ignore an unexpected Idle result for now. The scheduled
@@ -114,7 +138,8 @@ void MotionOrchestrator::tickMotionTimeline(double elapsed_seconds) {
     // Because the schedule is sorted, later overdue motions will follow in
     // order and each will still run to completion.
     if (!motion_.start(due->plan)) {
-        failDrill();
+        failDrill(stepFailure(describeStep(due - motions_.begin(), due->timing),
+                              "could not start", motion_.lastError()));
         return;
     }
 
@@ -137,7 +162,8 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
                 active_positioning_index_.reset();
                 break;
             case domain::ExecutionState::Failed:
-                failDrill();
+                failDrill(stepFailure(describeStep(*active_positioning_index_, active.step),
+                                      "failed", feedback.error));
                 return;
             case domain::ExecutionState::Idle:
                 // Ignore an unexpected Idle result for now. The scheduled
@@ -168,7 +194,8 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
     // Because the schedule is sorted, later overdue positionings will follow
     // in order and each will still run to completion.
     if (!motion_.start(due->step)) {
-        failDrill();
+        failDrill(stepFailure(describeStep(due - positionings_.begin(), due->step),
+                              "could not start", motion_.lastError()));
         return;
     }
 
@@ -177,7 +204,9 @@ void MotionOrchestrator::tickPositioningTimeline(double elapsed_seconds) {
     active_positioning_index_ = static_cast<std::size_t>(due - positionings_.begin());
 }
 
-void MotionOrchestrator::failDrill() {
+void MotionOrchestrator::failDrill(std::string reason) {
+    // Cancellation can reset feedback on both lanes. Keep the original failure.
+    failure_reason_ = std::move(reason);
     (void)motion_.cancel();
     state_ = domain::DrillState::Failed;
 }
@@ -210,7 +239,7 @@ void MotionOrchestrator::tick() {
         const auto timing = motion_.pollTimingCheck();
         if (!timing) return;
         if (!timing->empty()) {
-            start_error_ = *timing;
+            failure_reason_ = "Drill preflight failed: " + *timing;
             clearSchedule();
             state_ = domain::DrillState::Failed;
             return;

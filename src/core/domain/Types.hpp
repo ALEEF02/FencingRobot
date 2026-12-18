@@ -26,6 +26,7 @@ struct ExecutionFeedback {
     ExecutionState state{ExecutionState::Idle};
     // Active time on the adapter's own clock, sampled at completion.
     std::optional<double> elapsed_seconds;
+    std::string error;
 };
 
 inline const char* toString(DrillState state) {

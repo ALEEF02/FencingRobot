@@ -40,7 +40,7 @@ public:
 
     bool isReady() const;
     bool isCalibrated() const;
-    const std::string& lastError() const;
+    std::string lastError() const override;
 
 private:
     class Impl;

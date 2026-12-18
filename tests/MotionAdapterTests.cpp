@@ -159,6 +159,36 @@ int main(int argc, char** argv) {
         CHECK(core.drillState() == domain::DrillState::EmergencyStopped);
         CHECK(core.checkRobotStatus().run_number == 1);
     }
+    for (const std::string mode : {"reject-positioning", "fail-motion"}) {
+        adapters::LeRobotMotionAdapter adapter(configFor(mode));
+        adapters::SimulatedCalibrationAdapter calibration;
+        adapters::InMemoryRobotDataAdapter data;
+        adapters::DemoPowerAdapter power;
+        adapters::DemoHealthAdapter health;
+        adapters::DemoSafePowerAdapter safe;
+        application::FencingRobotApplication core(adapter, calibration, data, power, health, safe);
+        CHECK(core.configureHandedness(domain::Handedness::Right) && core.calibrateRobot());
+        CHECK(core.saveDrill({.id = "diagnostic", .name = "Concurrent lanes",
+                              .motion_steps = {{"cut_3", 0.0, 0.5}},
+                              .positioning_steps = {{0.0, -0.3, 1.5}}}));
+        CHECK(core.startDrill("diagnostic"));
+        for (int i = 0; i < 100 && core.drillState() != domain::DrillState::Failed; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            core.tick();
+        }
+        CHECK(core.drillState() == domain::DrillState::Failed);
+        core.tick(); // The orchestrator has cancelled both lanes by now.
+        const auto status = core.checkRobotStatus();
+        CHECK(status.command_error == domain::CommandError::BackendUnavailable);
+        if (mode == "reject-positioning") {
+            CHECK(status.last_error.find("Positioning step 1 (backward -0.3 m/s") != std::string::npos);
+            CHECK(status.last_error.find("duration 1.5 s") != std::string::npos);
+            CHECK(status.last_error.find("robot.drive.max_speed=500") != std::string::npos);
+        } else {
+            CHECK(status.last_error.find("Motion step 1 (cut_3") != std::string::npos);
+            CHECK(status.last_error.find("arm did not reach its saved target") != std::string::npos);
+        }
+    }
     for (const auto* mode : {"legacy", "invalid-elapsed"}) {
         adapters::LeRobotMotionAdapter adapter(configFor(mode));
         CHECK(adapter.start(testPlan()));
@@ -189,6 +219,7 @@ int main(int argc, char** argv) {
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) ==
               domain::ExecutionState::Failed);
         CHECK(!adapter.isReady());
+        CHECK(adapter.pollMotionFeedback().error == "Malformed JSON from LeRobot bridge");
     }
 
     {
@@ -196,6 +227,7 @@ int main(int argc, char** argv) {
         CHECK(adapter.start(testPlan()));
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) ==
               domain::ExecutionState::Failed);
+        CHECK(adapter.pollMotionFeedback().error.find("process exited") != std::string::npos);
     }
 
     {
@@ -205,6 +237,7 @@ int main(int argc, char** argv) {
         CHECK(adapter.start(testPlan()));
         std::this_thread::sleep_for(std::chrono::milliseconds(90));
         CHECK(adapter.pollMotion() == domain::ExecutionState::Failed);
+        CHECK(adapter.pollMotionFeedback().error == "LeRobot bridge heartbeat timed out");
         CHECK(!adapter.isReady());
     }
 
