@@ -37,6 +37,8 @@ The adapter calls `check_timing` before either lane starts. It resolves each rec
 
 While `check_timing` is pending the application reports `Starting` and polls for a response on each tick. Playback begins only after a successful matching response. Cancellation or a software stop invalidates that request. A timeout or rejection fails the pending start.
 
+A successful `check_timing` response includes `origin` with the left and right encoder counts. The adapter commits the snapshot when playback begins. Reset cancels active playback, runs the configured En Garde motion and waits for success. If a base return is due, the adapter sends `return_to_origin` with that snapshot. The bridge reports progress on the manual channel, using the configured manual speed, wheel tolerance and timeout margin. Each wheel stops within its own encoder tolerance. Dry-run integrates signed travel over active time, including partial steps. A bridge that omits the required snapshot reports a base-return failure. Deploy the application and bridge together.
+
 Motion and positioning are separate concurrent channels. `pause`, `resume`, and `cancel` affect both. Manual axial movement requires both channels to be idle. Manual rotation is rejected in C++ and has no bridge operation.
 
 The bridge acknowledges whether it accepted each request:

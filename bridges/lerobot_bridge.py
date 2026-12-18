@@ -130,6 +130,7 @@ class ActiveManualMovement:
     timeout_s: float
     targets: dict[str, int] | None = None
     dry_duration_s: float = 0.0
+    returning: bool = False
 
 
 class BridgeController:
@@ -153,6 +154,7 @@ class BridgeController:
         self.motion: ActiveMotion | None = None
         self.positioning: ActivePositioning | None = None
         self.manual: ActiveManualMovement | None = None
+        self.dry_position_counts = 0.0
         self.paused = False
         self.shutdown_requested = False
 
@@ -169,6 +171,9 @@ class BridgeController:
                         self._prepare_motion(step)
                     except (KeyError, TypeError, ValueError, RuntimeError, OSError) as error:
                         raise ValueError(f"Motion step {index}: {error}") from error
+                origin = self._encoders()
+                self._respond(request_id, True, origin=origin)
+                return
             elif operation == "start_motion":
                 self._start_motion(request)
             elif operation == "start_positioning":
@@ -181,6 +186,8 @@ class BridgeController:
                 self._cancel(request_id)
             elif operation == "manual_axial":
                 self._start_manual(request)
+            elif operation == "return_to_origin":
+                self._return_to_origin(request)
             elif operation == "shutdown":
                 self.shutdown_requested = True
             else:
@@ -195,6 +202,14 @@ class BridgeController:
         if self.paused:
             return
         now = self.clock()
+        if (self.hardware_enabled and self.manual is not None
+                and self.manual.clock.elapsed(now) >= self.manual.timeout_s):
+            self.robot.stop()
+            expired = self.manual
+            self.manual = None
+            self._state("manual", "failed", "manual axial movement timed out",
+                        request_id=expired.request_id, elapsed_s=expired.clock.elapsed(now))
+            return
         arm_target = self._motion_target(now) if self.hardware_enabled else None
         wheel_speeds = self._wheel_speeds(now)
         has_activity = self.motion is not None or self.positioning is not None or self.manual is not None
@@ -287,6 +302,44 @@ class BridgeController:
         )
         self._state("positioning", "running", request_id=self.positioning.request_id)
 
+    def _encoders(self) -> dict[str, int]:
+        if not self.hardware_enabled:
+            return dict.fromkeys(("left", "right"), round(self.dry_position_counts))
+        readings = self.robot.drive.get_encoders()
+        if set(readings) != {"left", "right"} or any(type(v) is not int for v in readings.values()):
+            raise ValueError("Invalid drive encoder readings")
+        return readings
+
+    @staticmethod
+    def _encoder_delta(target: int, current: int) -> int:
+        # RoboClaw wheel encoders wrap at 32 bits.
+        return (target - current + 2**31) % 2**32 - 2**31
+
+    def _return_to_origin(self, request: dict) -> None:
+        if self.motion is not None or self.positioning is not None or self.manual is not None or self.paused:
+            raise RuntimeError("Base return requires idle motion channels")
+        targets = request["origin"]
+        if (not isinstance(targets, dict) or set(targets) != {"left", "right"}
+                or any(type(value) is not int for value in targets.values())):
+            raise ValueError("Invalid drill origin")
+        current = self._encoders()
+        deltas = {wheel: self._encoder_delta(targets[wheel], value) for wheel, value in current.items()}
+        distance = max(abs(delta) for delta in deltas.values())
+        if distance <= self.settings.manual_tolerance_counts:
+            self._state("manual", "succeeded", request_id=request.get("request_id"), elapsed_s=0.0)
+            return
+        speed = round(self.settings.manual_speed_mps * self.settings.counts_per_metre)
+        if not 0 < speed <= self.robot.config.drive.max_speed:
+            raise ValueError("Base return speed is outside the configured wheel limits")
+        duration = distance / speed
+        self.manual = ActiveManualMovement(
+            request_id=request.get("request_id"), direction=1 if deltas["left"] > 0 else -1,
+            speed_counts=speed, clock=ActivityClock(self.clock()),
+            timeout_s=duration + self.settings.manual_timeout_margin_s,
+            targets=targets, dry_duration_s=duration, returning=True,
+        )
+        self._state("manual", "running", request_id=self.manual.request_id)
+
     def _start_manual(self, request: dict) -> None:
         if self.motion is not None or self.positioning is not None or self.manual is not None:
             raise RuntimeError("manual movement requires idle motion channels")
@@ -335,6 +388,7 @@ class BridgeController:
         self.paused = False
 
     def _cancel(self, request_id: str | None) -> None:
+        self._record_dry_travel(self.clock())
         self.motion = None
         self.positioning = None
         self.manual = None
@@ -344,6 +398,17 @@ class BridgeController:
         self._state("motion", "idle", request_id=request_id)
         self._state("positioning", "idle", request_id=request_id)
         self._state("manual", "idle", request_id=request_id)
+
+    def _record_dry_travel(self, now: float) -> None:
+        if self.hardware_enabled:
+            return
+        if self.positioning is not None:
+            step = self.positioning
+            self.dry_position_counts += step.speed_counts * min(step.duration_s, step.clock.elapsed(now))
+        if self.manual is not None:
+            move = self.manual
+            elapsed = min(move.dry_duration_s, move.clock.elapsed(now))
+            self.dry_position_counts += move.direction * move.speed_counts * elapsed
 
     def _motion_target(self, now: float) -> dict[str, float] | None:
         if self.motion is None:
@@ -363,9 +428,14 @@ class BridgeController:
             if not self.hardware_enabled:
                 speed = self.manual.direction * self.manual.speed_counts
                 return {"left": speed, "right": speed}
-            encoders = self.robot.drive.get_encoders()
+            encoders = self._encoders()
             speeds = {}
             for wheel, target in self.manual.targets.items():
+                if self.manual.returning:
+                    delta = self._encoder_delta(target, encoders[wheel])
+                    speed = self.manual.speed_counts if delta > 0 else -self.manual.speed_counts
+                    speeds[wheel] = 0 if abs(delta) <= self.settings.manual_tolerance_counts else speed
+                    continue
                 remaining = self.manual.direction * (target - encoders[wheel])
                 speeds[wheel] = (
                     0
@@ -409,6 +479,7 @@ class BridgeController:
         positioning = self.positioning
         if positioning is None or positioning.clock.elapsed(now) < positioning.duration_s:
             return
+        self._record_dry_travel(now)
         self.positioning = None
         self._state("positioning", "succeeded", request_id=positioning.request_id,
                     elapsed_s=positioning.clock.elapsed(command_finished_at))
@@ -424,14 +495,12 @@ class BridgeController:
         )
         request_id = self.manual.request_id
         if completed:
+            self._record_dry_travel(now)
             self.manual = None
             self._state("manual", "succeeded", request_id=request_id, elapsed_s=elapsed)
-        elif elapsed >= self.manual.timeout_s:
-            self.manual = None
-            self._state("manual", "failed", "manual axial movement timed out",
-                        request_id=request_id, elapsed_s=elapsed)
 
-    def _respond(self, request_id, accepted: bool, error: str | None = None) -> None:
+    def _respond(self, request_id, accepted: bool, error: str | None = None, *,
+                 origin: dict[str, int] | None = None) -> None:
         response = {
             "type": "response",
             "request_id": request_id,
@@ -439,6 +508,8 @@ class BridgeController:
         }
         if error:
             response["error"] = error
+        if origin is not None:
+            response["origin"] = origin
         self.emit(response)
 
     def _state(self, channel: str, state: str, error: str | None = None, *,

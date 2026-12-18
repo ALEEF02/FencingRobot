@@ -101,12 +101,13 @@ int main(int argc, char** argv) {
         CHECK(remote.port() == port && status.contains("http://127.0.0.1"));
         CHECK(get("status").body["drill_state"] == "Idle");
         CHECK(post("status").code == 405);
-        CHECK(get("drill/restart").code == 405);
-        CHECK(post("drill/start").code == 404);
-        CHECK(post("drill/restart").code == 409);
+        CHECK(get("drill/start").code == 405);
+        CHECK(post("drill/restart").code == 404);
+        CHECK(post("drill/start").code == 409);
+        CHECK(post("drill/reset").code == 409);
         CHECK(post("drill/pause").body["error"] == "invalid_state");
         CHECK(post("drill/resume", "{").code == 400);
-        CHECK(post("drill/restart", R"({"unexpected":1})").code == 400);
+        CHECK(post("drill/start", R"({"unexpected":1})").code == 400);
         CHECK(receive(send("emergency-stop", "{}", "https://other.example")).code == 403);
         CHECK(!safe.requested());
         for (const auto* bad : {"{}", "[]", R"({"distance_m":0})", R"({"distance_m":1.1})",
@@ -115,34 +116,47 @@ int main(int argc, char** argv) {
 
         CHECK(core.configureHandedness(domain::Handedness::Left));
         CHECK(core.calibrateRobot());
-        CHECK(core.startDrill("sample"));
+        core.selectDrill("sample", true);
+        CHECK(post("drill/start").code == 409);
+        core.selectDrill("sample", false);
+        CHECK(post("drill/start").body["run_number"] == 1);
+        CHECK(post("drill/start").code == 409);
         auto* first = send("drill/pause");
         auto* second = send("drill/pause");
         const auto a = receive(first);
         const auto b = receive(second);
         CHECK((a.code == 200 && b.code == 409) || (a.code == 409 && b.code == 200));
         CHECK(core.drillState() == domain::DrillState::Paused);
+        CHECK(post("drill/start").code == 409);
         CHECK(post("manual/axial", R"({"distance_m":0.1})").code == 409);
         CHECK(post("drill/resume").body["drill_state"] == "Running");
         CHECK(get("status").body["last_error"] == "");
-        CHECK(post("drill/restart").body["run_number"] == 2);
+        CHECK(post("drill/reset").code == 202);
+        CHECK(get("status").body["drill_state"] == "Resetting");
+        CHECK(post("drill/start").code == 409);
+        time += 1s;
+        core.tick();
+        core.tick();
+        CHECK(get("status").body["drill_state"] == "Idle");
+        CHECK(post("drill/start").body["run_number"] == 2);
         CHECK(core.cancelDrill());
-        CHECK(post("drill/restart").body["run_number"] == 3);
+        CHECK(post("drill/start").body["run_number"] == 3);
         CHECK(core.cancelDrill());
         for (const auto* distance : {R"({"distance_m":0.1})", R"({"distance_m":-0.1})"}) {
             CHECK(post("manual/axial", distance).code == 202);
             CHECK(get("status").body["manual_state"] == "Running");
             CHECK(!core.startDrill("sample"));
-            CHECK(post("drill/restart").code == 409);
+            CHECK(post("drill/start").code == 409);
             CHECK(post("manual/axial", distance).code == 409);
             time += 1s;
             core.tick();
             CHECK(get("status").body["manual_state"] == "Succeeded");
         }
-        CHECK(post("drill/restart").code == 200);
+        CHECK(post("drill/start").code == 200);
         CHECK(post("emergency-stop").body["drill_state"] == "EmergencyStopped");
         CHECK(post("emergency-stop").code == 200 && safe.requested());
-        CHECK(post("drill/restart").code == 409);
+        CHECK(post("drill/start").code == 409);
+        CHECK(post("drill/reset").code == 409);
         CHECK(post("manual/axial", R"({"distance_m":0.1})").code == 409);
     }
     adapters::ROS2MotionAdapter placeholder;

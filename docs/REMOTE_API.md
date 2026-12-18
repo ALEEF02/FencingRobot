@@ -17,13 +17,18 @@ Read status with GET. Send POST commands with `Content-Type: application/json`, 
 | Method and path | Behavior |
 |---|---|
 | `GET /api/v1/status` | Read current application state |
+| `POST /api/v1/drill/start` | Start the saved drill selected on the onboard UI |
 | `POST /api/v1/drill/pause` | Pause a running drill |
 | `POST /api/v1/drill/resume` | Resume a paused drill |
-| `POST /api/v1/drill/restart` | Repeat the last executed drill under the same rules as the onboard Restart button |
+| `POST /api/v1/drill/reset` | Stop playback, return to En Garde, then restore the starting distance when applicable |
 | `POST /api/v1/manual/axial` | Send one signed distance in metres, e.g. `{"distance_m":-0.15}` |
 | `POST /api/v1/emergency-stop` | Latch the software stop, cancel pending playback and request backend cancellation and safe power |
 
-Select and start the first drill on board. Restart can interrupt a running or paused drill and can repeat a completed, cancelled or failed run subject to readiness checks. While LeRobot checks a schedule, the state is `Starting`. The run number advances when playback begins. Onboard cancellation and software stop invalidate pending starts.
+Select a saved drill on board and save any edits before remote Start. The remote supplies no drill ID. Start requires an idle robot and passes through the onboard readiness checks. A missing selection, unsaved edits, an active drill (including `Starting` or `Paused`), manual movement, reset, or an emergency-stop latch blocks Start. The run number advances when playback begins.
+
+Reset replaces Restart. It cancels pending and active steps, moves the arm to the configured En Garde pose, then returns the base to the most recent run's starting position. Reset also works after completion or cancellation. A manual adjustment after a run invalidates its base return. With no valid origin, Reset only restores En Garde. A new run captures a fresh origin. The origin lasts for this application session.
+
+Poll status after a reset. `Resetting` covers both recovery phases, `Idle` means success, and `Failed` includes the reason in `last_error`. Onboard Cancel can interrupt recovery. A reset never starts playback or clears an emergency stop. Send a separate Start to run the selection again. The previous `/api/v1/drill/restart` route returns 404.
 
 Axial adjustments require `Idle`, `Completed`, `Cancelled` or `Failed` with no manual move active. Positive distances move forward and negative distances move backward. The permitted magnitude is greater than zero and at most one metre. The backend controls speed. Poll status for `manual_state` → `Idle`, `Running`, `Succeeded` or `Failed`. A running manual move blocks other moves and drill starts. Each POST is a separate command. Check status before retrying after a connection failure.
 
@@ -31,14 +36,15 @@ The software stop sets `EmergencyStopped` and prevents further movement requests
 
 ## Examples
 
-For a local test, launch the simulator with `--remote-address=127.0.0.1`. Use the onboard controls to configure handedness, simulate calibration and start a drill.
+For a local test, launch the simulator with `--remote-address=127.0.0.1`. Use the onboard controls to configure handedness, simulate calibration and select a saved drill.
 
 ```sh
 api=http://127.0.0.1:8080/api/v1
 curl "$api/status"
+curl -H 'Content-Type: application/json' -d '{}' "$api/drill/start"
 curl -H 'Content-Type: application/json' -d '{}' "$api/drill/pause"
 curl -H 'Content-Type: application/json' -d '{}' "$api/drill/resume"
-curl -H 'Content-Type: application/json' -d '{}' "$api/drill/restart"
+curl -H 'Content-Type: application/json' -d '{}' "$api/drill/reset"
 ```
 
 Between drills, send an adjustment and poll for its outcome.
@@ -61,7 +67,7 @@ A successful command returns `accepted`, `drill_state`, `manual_state` and `run_
 | Code | Meaning |
 |---|---|
 | 200 | Status or command accepted by the application |
-| 202 | Preflight or manual execution pending |
+| 202 | Preflight, reset or manual execution pending |
 | 400 | Invalid payload, content type or distance |
 | 403 | Host or Origin mismatch |
 | 404 | Unknown route |
@@ -79,6 +85,6 @@ Example rejection during a paused drill
 
 1. Verify the configured hotspot address and listener in Robot monitor. Connect the second device, move six metres from the base and verify that status matches the onboard display.
 2. Under the project's hardware test procedure, measure the interval from issuing each command to the first observable corresponding robot behavior. Use a common time reference such as a video showing the controller and robot. Record HTTP latency separately.
-3. Check pause, resume and restart during an active drill. Check forward and backward adjustments between drills. Each command must produce its required response within 0.5 seconds. Record travel direction, speed and stability. The project still needs to define the speed and stability acceptance limits.
+3. Start the selected drill remotely. Check pause, resume and reset during playback, then reset after a completed drill with net travel. Verify the drill stops, En Garde is reached first and the base returns to its marked starting position. Repeat after a manual adjustment and verify the base stays put. Measure response onset against the 0.5 s requirement separately from total recovery time. Record travel direction, speed and stability.
 4. Check rejected commands while paused or busy. Verify the software latch in simulation and confirm that later requests cannot resume playback. Track physical emergency-stop acceptance separately under `reqUserEmergencyStop` and `reqSystemEmergencyStopBehavior`.
 5. Check disabled startup and hotspot loss and recovery. Verify that the onboard interface remains usable throughout.

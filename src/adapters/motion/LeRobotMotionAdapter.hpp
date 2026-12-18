@@ -36,6 +36,7 @@ public:
     bool resume() override;
     bool cancel() override;
     bool commandManualAxialMovement(double distance_m) override;
+    bool returnToOrigin() override;
     bool commandManualRotation(double degrees) override;
 
     bool isReady() const;

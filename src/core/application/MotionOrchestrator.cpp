@@ -31,7 +31,7 @@ std::string stepFailure(const std::string& step, const std::string& stage, const
 
 bool MotionOrchestrator::start(
     const domain::Drill& drill, std::vector<domain::MotionPlan> plans) {
-    if (state_ == domain::DrillState::Starting ||
+    if (state_ == domain::DrillState::Starting || state_ == domain::DrillState::Resetting ||
         state_ == domain::DrillState::Running || state_ == domain::DrillState::Paused ||
         state_ == domain::DrillState::EmergencyStopped || drill.motion_steps.empty() ||
         plans.size() != drill.motion_steps.size()) return false;
@@ -80,6 +80,7 @@ bool MotionOrchestrator::start(
 
 void MotionOrchestrator::beginPlayback() {
     ++run_number_;
+    has_origin_ = true;
     last_resumed_at_ = now_();
     state_ = domain::DrillState::Running;
 }
@@ -235,6 +236,10 @@ bool MotionOrchestrator::timelinesComplete() const {
 }
 
 void MotionOrchestrator::tick() {
+    if (state_ == domain::DrillState::Resetting) {
+        tickReset();
+        return;
+    }
     if (state_ == domain::DrillState::Starting) {
         const auto timing = motion_.pollTimingCheck();
         if (!timing) return;
@@ -288,13 +293,19 @@ void MotionOrchestrator::clearSchedule() {
 
 bool MotionOrchestrator::cancel() {
     if (state_ != domain::DrillState::Starting &&
+        state_ != domain::DrillState::Resetting &&
         state_ != domain::DrillState::Running &&
         state_ != domain::DrillState::Paused) {
         return false;
     }
 
     // A cancelled preflight must never dispatch a step, even if the bridge has exited.
-    if (!motion_.cancel() && state_ != domain::DrillState::Starting) return false;
+    const bool stopped = motion_.cancel();
+    if (!stopped && state_ != domain::DrillState::Starting) {
+        clearSchedule();
+        state_ = domain::DrillState::Failed;
+        return false;
+    }
 
     clearSchedule();
     state_ = domain::DrillState::Cancelled;
@@ -302,6 +313,44 @@ bool MotionOrchestrator::cancel() {
     // routine (en-garde then lower blade). A generic cancellation must never
     // trigger an unvalidated recovery movement on live hardware.
     return true;
+}
+
+bool MotionOrchestrator::reset(const domain::MotionPlan& en_garde) {
+    if (state_ == domain::DrillState::EmergencyStopped || state_ == domain::DrillState::Resetting ||
+        state_ == domain::DrillState::Starting || state_ == domain::DrillState::Running ||
+        state_ == domain::DrillState::Paused)
+        return false;
+
+    clearSchedule();
+    warnings_.clear();
+    failure_reason_.clear();
+    returning_base_ = false;
+    if (!motion_.start(en_garde)) {
+        failDrill(stepFailure("Reset", "could not start En Garde", motion_.lastError()));
+        return false;
+    }
+    state_ = domain::DrillState::Resetting;
+    return true;
+}
+
+void MotionOrchestrator::tickReset() {
+    const auto feedback = returning_base_ ? motion_.pollManualFeedback() : motion_.pollMotionFeedback();
+    if (feedback.state == domain::ExecutionState::Running) return;
+    if (feedback.state != domain::ExecutionState::Succeeded) {
+        failDrill(stepFailure("Reset", returning_base_ ? "base return failed" : "En Garde failed",
+                              feedback.error));
+        return;
+    }
+    if (!returning_base_ && has_origin_) {
+        if (!motion_.returnToOrigin()) {
+            failDrill(stepFailure("Reset", "could not return the base", motion_.lastError()));
+            return;
+        }
+        returning_base_ = true;
+        return;
+    }
+    has_origin_ = false;
+    state_ = domain::DrillState::Idle;
 }
 
 void MotionOrchestrator::latchEmergencyStop() {

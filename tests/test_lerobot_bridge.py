@@ -156,6 +156,50 @@ class BridgeControllerTests(unittest.TestCase):
             }
         )
 
+    def test_return_uses_actual_wheel_travel_and_stops_each_wheel_at_origin(self):
+        self.robot.drive.encoders = {"left": 430, "right": -140}
+        self.request("check_timing", steps=[])
+        origin = self.messages[-1]["origin"]
+        self.request("start_positioning", speed_mps=0.1, duration_s=4)
+        self.robot.drive.encoders.update(left=470, right=-120)
+        self.request("cancel")
+        self.request("return_to_origin", origin=origin)
+        self.controller.tick()
+        self.assertEqual(self.robot.actions[-1], {"base.left_speed": -200, "base.right_speed": -200})
+        self.controller.tick()
+        self.assertEqual(self.robot.actions[-1], {"base.left_speed": -200, "base.right_speed": 0})
+        self.controller.tick()
+        self.assertEqual(self.robot.drive.encoders, origin)
+        self.assertEqual(self.messages[-1]["state"], "succeeded")
+        self.request("return_to_origin", origin=origin)
+        self.assertIsNone(self.controller.manual)
+        self.assertEqual(self.messages[-2]["state"], "succeeded")
+
+    def test_return_timeout_stops_base_and_reports_failure(self):
+        self.request("return_to_origin", origin={"left": 200, "right": 200})
+        self.clock.now = 7.0
+        self.controller.tick()
+        self.assertEqual(self.messages[-1]["state"], "failed")
+        self.assertEqual(self.robot.stop_calls, 1)
+        self.assertIsNone(self.controller.manual)
+        self.assertEqual(self.robot.actions, [])
+
+    def test_dry_return_includes_partial_reverse_travel_and_excludes_pause(self):
+        self.controller.hardware_enabled = False
+        self.request("check_timing", steps=[])
+        origin = self.messages[-1]["origin"]
+        self.request("start_positioning", speed_mps=-0.2, duration_s=5)
+        self.clock.now = 0.5
+        self.request("pause")
+        self.clock.now += 10
+        self.request("cancel")
+        self.request("return_to_origin", origin=origin)
+        self.assertAlmostEqual(self.controller.manual.dry_duration_s, 1.0)
+        self.clock.now += 1
+        self.controller.tick()
+        self.assertEqual(self.controller.dry_position_counts, 0)
+        self.assertEqual(self.robot.actions, [])
+
     def test_manual_feedback_identifies_each_request(self):
         for distance in (-0.01, 0.01):
             self.request("manual_axial", distance_m=distance)

@@ -1,6 +1,7 @@
 #include "adapters/motion/SimulatedMotionAdapter.hpp"
 
 #include <cmath>
+#include <algorithm>
 
 namespace fencing::adapters {
 std::optional<std::string> SimulatedMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
@@ -9,6 +10,7 @@ std::optional<std::string> SimulatedMotionAdapter::checkTiming(const std::vector
         if (!std::isfinite(duration) || duration <= 0)
             return "Motion step " + std::to_string(i + 1) + " needs a finite positive duration";
     }
+    origin_m_ = position_m_;
     return std::string{};
 }
 
@@ -16,7 +18,15 @@ bool SimulatedMotionAdapter::commandManualAxialMovement(double distance_m) {
     if (manual_.feedback.state == domain::ExecutionState::Running ||
         !std::isfinite(distance_m) || distance_m == 0) return false;
     constexpr double speed_mps = 0.1;
-    manual_ = {std::abs(distance_m) / speed_mps, {domain::ExecutionState::Running, {}}, now_()};
+    manual_ = {std::abs(distance_m) / speed_mps, {domain::ExecutionState::Running, {}}, now_(),
+               {}, std::copysign(speed_mps, distance_m), position_m_};
+    return true;
+}
+
+bool SimulatedMotionAdapter::returnToOrigin() {
+    if (std::abs(origin_m_ - position_m_) > 1e-9)
+        return commandManualAxialMovement(origin_m_ - position_m_);
+    manual_.feedback = {domain::ExecutionState::Succeeded, 0.0};
     return true;
 }
 
@@ -35,6 +45,8 @@ bool SimulatedMotionAdapter::start(const domain::PositioningStep& step) {
     if (positioning_.feedback.state == domain::ExecutionState::Running || paused_) return false;
     if (!std::isfinite(step.duration_seconds) || step.duration_seconds <= 0) return false;
     positioning_.duration_seconds = step.duration_seconds;
+    positioning_.speed_mps = step.speed_mps;
+    positioning_.start_m = position_m_;
     positioning_.feedback = {domain::ExecutionState::Running, {}};
     positioning_.began = now_();
     positioning_.elapsed_before_pause = {};
@@ -42,9 +54,12 @@ bool SimulatedMotionAdapter::start(const domain::PositioningStep& step) {
 }
 
 domain::ExecutionFeedback SimulatedMotionAdapter::poll(Channel& channel) {
-    if (channel.feedback.state == domain::ExecutionState::Running && !paused_) {
-        const auto active_time = channel.elapsed_before_pause + (now_() - channel.began);
+    if (channel.feedback.state == domain::ExecutionState::Running) {
+        auto active_time = channel.elapsed_before_pause;
+        if (!paused_) active_time += now_() - channel.began;
         const double seconds = std::chrono::duration<double>(active_time).count();
+        if (channel.speed_mps != 0)
+            position_m_ = channel.start_m + channel.speed_mps * std::min(seconds, channel.duration_seconds);
         if (seconds >= channel.duration_seconds)
             channel.feedback = {domain::ExecutionState::Succeeded, seconds};
     }
@@ -77,10 +92,13 @@ bool SimulatedMotionAdapter::resume() {
     return true;
 }
 bool SimulatedMotionAdapter::cancel() {
+    // Include partial travel since the last tick, even when reset interrupts a pause.
+    poll(positioning_);
+    poll(manual_);
+    paused_ = false;
     motion_.feedback = {};
     positioning_.feedback = {};
     manual_.feedback = {};
-    paused_ = false;
     return true;
 }
 } // namespace fencing::adapters

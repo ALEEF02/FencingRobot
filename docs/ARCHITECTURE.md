@@ -16,7 +16,7 @@ The requirement to split `For Maintaining the Robot` has been applied:
 | Interface | Role |
 |---|---|
 | `ForManagingDrills` | Save, list and validate drills |
-| `ForDrillOperation` | Start, cancel, pause, resume, restart, manual axial/idle rotation, E-stop request |
+| `ForDrillOperation` | Onboard selection, start, cancel, pause, resume, reset, manual axial/idle rotation, E-stop request |
 | `ForConfiguringRobot` | Configuration and calibration |
 | `ForMonitoringRobot` | Read-only status |
 | `ForAuthoringMovements` | Optional custom movement definition |

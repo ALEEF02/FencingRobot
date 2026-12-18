@@ -19,6 +19,7 @@ public:
     bool resume() override { return false; }
     bool cancel() override { return false; }
     bool commandManualAxialMovement(double) override { return false; }
+    bool returnToOrigin() override { return false; }
     bool commandManualRotation(double) override { return false; }
 };
 } // namespace fencing::adapters

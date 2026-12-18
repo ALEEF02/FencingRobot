@@ -66,7 +66,11 @@ int main() {
     invalid.motion_steps[0].duration_seconds = 3.1;
     CHECK(!app.saveDrill(invalid));
     CHECK(app.saveDrill(short_drill));
-    CHECK(app.startDrill("short_test"));
+    CHECK(!app.startCurrentDrill());
+    app.selectDrill("short_test", true);
+    CHECK(!app.startCurrentDrill());
+    app.selectDrill("short_test", false);
+    CHECK(app.startCurrentDrill());
     CHECK(!app.requestManualAxialMovement(0.1));
     advance(750ms, 750ms);
     CHECK(motion.startedMovements().size() == 2);
@@ -82,7 +86,7 @@ int main() {
     CHECK(app.checkRobotStatus().timing_warnings.empty());
 
     // The backend clock falls behind while the first lane is occupied.
-    CHECK(app.restartDrill());
+    CHECK(app.startCurrentDrill());
     advance(750ms, 600ms);
     CHECK(motion.startedMovements().size() == 3);
     advance(150ms, 150ms);
@@ -100,7 +104,7 @@ int main() {
     CHECK(report.timing_warnings[1].step_number == 2);
     CHECK(report.timing_warnings[2].lane == "Positioning");
     // The host observes an on-time drill while the backend measures a longer active interval.
-    CHECK(app.restartDrill());
+    CHECK(app.startCurrentDrill());
     advance(750ms, 950ms);
     advance(1250ms, 1250ms);
     advance(500ms, 500ms);
@@ -110,7 +114,6 @@ int main() {
     const auto& slow = backend_report.timing_warnings.front();
     CHECK(slow.observed_duration == slow.requested_duration);
     CHECK(slow.backend_duration && std::abs(*slow.backend_duration - 0.95) < 1e-6);
-    CHECK(app.requestManualRotation(360.0));
     CHECK(!app.requestManualAxialMovement(0));
     CHECK(!app.requestManualAxialMovement(-1.01));
     CHECK(!app.requestManualAxialMovement(NAN));
@@ -119,13 +122,52 @@ int main() {
     CHECK(app.checkRobotStatus().last_error.empty());
     CHECK(!app.requestManualAxialMovement(0.5));
     CHECK(!app.startDrill("sample"));
-    CHECK(!app.restartDrill());
+    CHECK(!app.startCurrentDrill());
     advance(10s, 10s);
     CHECK(app.checkRobotStatus().manual_state == domain::ExecutionState::Succeeded);
     CHECK(!app.saveMovement({.id="user_move", .display_name="Custom"}));
 
-    CHECK(app.restartDrill());
+    const auto adjusted = motion.axialPosition();
+    CHECK(app.resetDrill());
+    CHECK(app.drillState() == domain::DrillState::Resetting);
+    CHECK(motion.startedMovements().back() == "en_garde");
+    advance(1s, 1s);
+    CHECK(app.drillState() == domain::DrillState::Idle);
+    CHECK(motion.axialPosition() == adjusted);
+    CHECK(app.requestManualRotation(360.0));
+
+    CHECK(app.startCurrentDrill());
+    advance(300ms, 300ms);
+    CHECK(app.pauseDrill());
+    advance(5s, 5s);
+    const auto run = app.checkRobotStatus().run_number;
+    CHECK(app.resetDrill());
+    CHECK(!app.resetDrill() && !app.resumeDrill() && !app.startCurrentDrill());
+    CHECK(!app.requestManualAxialMovement(0.1));
+    CHECK(std::abs(motion.axialPosition() - adjusted - 0.03) < 1e-9);
+    advance(500ms, 500ms);
+    CHECK(app.drillState() == domain::DrillState::Resetting);
+    advance(400ms, 400ms);
+    CHECK(app.drillState() == domain::DrillState::Idle);
+    CHECK(app.checkRobotStatus().run_number == run);
+    CHECK(std::abs(motion.axialPosition() - adjusted) < 1e-9);
+    CHECK(motion.startedMovements().back() == "en_garde");
+
+    CHECK(app.startCurrentDrill());
+    advance(750ms, 750ms);
+    advance(2s, 2s);
+    CHECK(app.drillState() == domain::DrillState::Completed);
+    CHECK(std::abs(motion.axialPosition() - adjusted - 0.25) < 1e-9);
+    CHECK(app.resetDrill());
+    advance(500ms, 500ms);
+    advance(3s, 3s);
+    CHECK(app.drillState() == domain::DrillState::Idle);
+    CHECK(std::abs(motion.axialPosition() - adjusted) < 1e-9);
+    CHECK(app.startCurrentDrill());
+    CHECK(app.resetDrill());
     app.requestEmergencyStop();
+    CHECK(!app.resetDrill());
+    advance(5s, 5s);
     CHECK(safe.requested());
     CHECK(app.drillState() == domain::DrillState::EmergencyStopped);
     CHECK(!app.startDrill("sample") && "Emergency stop remains latched");

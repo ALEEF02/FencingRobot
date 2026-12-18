@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         return label->text().contains("http://127.0.0.1:8080");
     }));
     CHECK(start_button);
+    CHECK(button("Reset") && !button("Restart"));
     QWidget* timeline = nullptr;
     for (auto* widget : window.findChildren<QWidget*>())
         if (widget->accessibleName() == "Drill timeline") timeline = widget;
@@ -148,6 +149,8 @@ int main(int argc, char** argv) {
     drag(*timeline, handles[3], handles[3] + QPointF(4 * pixels_per_second, 0));
     CHECK(start_button->text() != "Start selected drill");
     CHECK(app.configureHandedness(domain::Handedness::Right) && app.calibrateRobot());
+    CHECK(!app.startCurrentDrill());
+    CHECK(app.checkRobotStatus().last_error.find("Save") != std::string::npos);
     start_button->click();
     CHECK(app.drillState() == domain::DrillState::Running);
     CHECK(data.findDrill(saved->id)->motion_steps[1].duration_seconds == 3.0);
@@ -168,5 +171,12 @@ int main(int argc, char** argv) {
     CHECK(reports.front()->detailedText().contains("backend measured 0.850 s"));
     button("Refresh status")->click();
     CHECK(window.findChildren<QMessageBox*>().size() == 1);
+    button("Reset")->click();
+    CHECK(app.drillState() == domain::DrillState::Resetting);
+    advance(1s, 1s);
+    advance(60s, 60s);
+    CHECK(app.drillState() == domain::DrillState::Idle);
+    CHECK(app.startCurrentDrill());
+    CHECK(motion.startedMovements().back() == "timing_fixture");
     std::cout << "PASS: composer editing and persistence\n";
 }

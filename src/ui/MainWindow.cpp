@@ -879,12 +879,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     start_button_ = actionButton("Start selected drill", "primary");
     auto* pause_button = actionButton("Pause");
     auto* resume_button = actionButton("Resume");
-    auto* restart_button = actionButton("Restart");
+    auto* reset_button = actionButton("Reset");
     auto* cancel_button = actionButton("Cancel", "danger");
     run_bar->addWidget(start_button_);
     run_bar->addWidget(pause_button);
     run_bar->addWidget(resume_button);
-    run_bar->addWidget(restart_button);
+    run_bar->addWidget(reset_button);
     run_bar->addStretch();
     run_bar->addWidget(cancel_button);
     drill_layout->addLayout(run_bar);
@@ -973,13 +973,15 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     pages_->addWidget(configuration_page);
 
     connect(drill_name_, &QLineEdit::textEdited, this, [this] { setDraftModified(true); });
+    connect(saved_drills_, &QComboBox::currentIndexChanged, this, [this] {
+        control_.selectDrill(saved_drills_->currentData().toString().toStdString(), draft_modified_);
+    });
     connect(new_button, &QPushButton::clicked, this, [this] { clearDraft(); });
     connect(load_button, &QPushButton::clicked, this, [this] { loadSelectedDrill(); });
     connect(save_button, &QPushButton::clicked, this, [this] { saveDrill(); });
     connect(start_button_, &QPushButton::clicked, this, [this] {
         if (draft_modified_ && !saveDrill()) return;
-        if (saved_drills_->currentIndex() < 0 ||
-            !control_.startDrill(saved_drills_->currentData().toString().toStdString())) {
+        if (!control_.startCurrentDrill()) {
             showFailure("Start drill");
         }
         refreshStatus();
@@ -992,8 +994,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         if (!control_.resumeDrill()) showFailure("Resume drill");
         refreshStatus();
     });
-    connect(restart_button, &QPushButton::clicked, this, [this] {
-        if (!control_.restartDrill()) showFailure("Restart drill");
+    connect(reset_button, &QPushButton::clicked, this, [this] {
+        if (!control_.resetDrill()) showFailure("Reset drill");
         refreshStatus();
     });
     connect(cancel_button, &QPushButton::clicked, this, [this] {
@@ -1125,6 +1127,7 @@ double MainWindow::nextPositioningStart() const {
 
 void MainWindow::clearDraft() {
     draft_ = {};
+    saved_drills_->setCurrentIndex(-1);
     setDraftModified(false);
     drill_name_->setText("Untitled drill");
     refreshEditor();
@@ -1148,6 +1151,7 @@ void MainWindow::loadSelectedDrill() {
 
 void MainWindow::setDraftModified(bool modified) {
     draft_modified_ = modified;
+    control_.selectDrill(saved_drills_->currentData().toString().toStdString(), modified);
     start_button_->setText(modified ? "Save and start selected drill" : "Start selected drill");
 }
 

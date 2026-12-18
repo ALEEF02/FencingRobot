@@ -160,12 +160,7 @@ bool FencingRobotApplication::saveDrill(const domain::Drill& drill) {
 	return accepted();
 }
 
-bool FencingRobotApplication::startDrill(const std::string& id) {
-	if (drillState() == domain::DrillState::EmergencyStopped)
-		return reject("Emergency stop latched; reset procedure not implemented");
-	auto drill = data_.findDrill(id);
-	if (!drill) return reject("Drill not found");
-	if (auto issue = validateDrill(*drill); !issue.empty()) return reject(issue);
+bool FencingRobotApplication::checkReadiness(std::size_t motion_count) {
 	if (!config_.calibrated || config_.handedness == domain::Handedness::Unknown)
 		return reject("Robot requires calibrated motors and valid handedness");
 	if (!health_.readHealth().healthy) return reject("Hardware health check failed");
@@ -174,10 +169,20 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 	// TODO(reqSystemDrillRequiredEnergy): replace DEMO-ONLY estimate with a
 	// measured and conservative energy + peak-power model before live use.
 	// THIS SHOULD PROBABLY COME FROM A PORT/ADAPTER!
-	const double demo_estimated_joules = static_cast<double>(drill->motion_steps.size()) * 10.0;
+	const double demo_estimated_joules = static_cast<double>(motion_count) * 10.0;
 	if (power.available_energy_joules < demo_estimated_joules)
 		return reject("Insufficient simulated energy");
-	if (!isIdleForManualControl()) return reject("A drill or manual movement is already active");
+	return true;
+}
+
+bool FencingRobotApplication::startDrill(const std::string& id) {
+	if (drillState() == domain::DrillState::EmergencyStopped)
+		return reject("Emergency stop latched");
+	if (!isIdleForManualControl()) return reject("A drill, reset or manual movement is already active");
+	auto drill = data_.findDrill(id);
+	if (!drill) return reject("Drill not found");
+	if (auto issue = validateDrill(*drill); !issue.empty()) return reject(issue);
+	if (!checkReadiness(drill->motion_steps.size())) return false;
 	std::vector<domain::MotionPlan> plans;
 	for (const auto& step : drill->motion_steps) {
 		const auto movement = std::ranges::find(movements_, step.movement_id, &domain::MovementDefinition::id);
@@ -193,6 +198,7 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 
 bool FencingRobotApplication::cancelDrill() {
 	if (drillState() != domain::DrillState::Starting && drillState() != domain::DrillState::Running &&
+	    drillState() != domain::DrillState::Resetting &&
 	    drillState() != domain::DrillState::Paused) return reject("No active drill");
 	if (!orchestrator_.cancel()) return reject("Backend rejected cancellation", domain::CommandError::BackendUnavailable);
 	pending_drill_id_.clear();
@@ -215,12 +221,34 @@ bool FencingRobotApplication::resumeDrill() {
 	return accepted();
 }
 
-bool FencingRobotApplication::restartDrill() {
-	if (drillState() == domain::DrillState::Starting) return reject("A drill is starting");
-	if (last_drill_id_.empty()) return reject("No previous drill");
-	if ((drillState() == domain::DrillState::Running || drillState() == domain::DrillState::Paused)
-	    && !cancelDrill()) return false;
-	return startDrill(last_drill_id_);
+void FencingRobotApplication::selectDrill(const std::string& id, bool unsaved) {
+	selected_drill_id_ = id;
+	unsaved_edits_ = unsaved;
+}
+
+bool FencingRobotApplication::startCurrentDrill() {
+	if (unsaved_edits_) return reject("Save the current edits on board before starting remotely");
+	if (selected_drill_id_.empty()) return reject("Select a saved drill on board first");
+	return startDrill(selected_drill_id_);
+}
+
+bool FencingRobotApplication::resetDrill() {
+	if (drillState() == domain::DrillState::EmergencyStopped) return reject("Emergency stop latched");
+	if (drillState() == domain::DrillState::Resetting) return reject("Reset already in progress");
+	// Stop the current activity before checking whether recovery motion can begin.
+	if (manual_state_ == domain::ExecutionState::Running) {
+		if (!motion_.cancel()) return reject("Could not stop manual movement", domain::CommandError::BackendUnavailable);
+		manual_state_ = domain::ExecutionState::Idle;
+	} else if (!isIdleForManualControl() && !cancelDrill()) {
+		return false;
+	}
+	if (!checkReadiness(1)) return false;
+	const auto guard = std::ranges::find(movements_, "en_garde", &domain::MovementDefinition::id);
+	if (guard == movements_.end()) return reject("En Garde is unavailable");
+	manual_state_ = domain::ExecutionState::Idle;
+	if (!orchestrator_.reset({*guard, config_.handedness, guard->duration_seconds}))
+		return reportDrillFailure(last_drill_id_);
+	return accepted();
 }
 
 bool FencingRobotApplication::isIdleForManualControl() const {
@@ -242,6 +270,8 @@ bool FencingRobotApplication::requestManualAxialMovement(double distance_m) {
 	if (!motion_.commandManualAxialMovement(distance_m))
 		return reject("Backend rejected manual movement", domain::CommandError::BackendUnavailable);
 	manual_state_ = domain::ExecutionState::Running;
+	// A manual adjustment supersedes the last run's origin, including partial travel.
+	orchestrator_.discardOrigin();
 	return accepted();
 }
 
@@ -250,6 +280,7 @@ bool FencingRobotApplication::requestManualRotation(double degrees) {
 	if (!std::isfinite(degrees)) return reject("Invalid rotation", domain::CommandError::InvalidInput);
 	if (!motion_.commandManualRotation(degrees))
 		return reject("Backend rejected rotation", domain::CommandError::BackendUnavailable);
+	orchestrator_.discardOrigin();
 	return accepted();
 }
 

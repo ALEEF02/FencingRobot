@@ -23,6 +23,8 @@ public:
     bool pause();
     bool resume();
     bool cancel();
+    bool reset(const domain::MotionPlan& en_garde);
+    void discardOrigin() { has_origin_ = false; }
     void latchEmergencyStop();
     domain::DrillState state() const { return state_; }
     const std::string& failureReason() const { return failure_reason_; }
@@ -57,6 +59,7 @@ private:
                       std::optional<double> backend_duration);
     void failDrill(std::string reason);
     void beginPlayback();
+    void tickReset();
     double elapsedSeconds() const;
     void tickMotionTimeline(double elapsed_seconds);
     void tickPositioningTimeline(double elapsed_seconds);
@@ -66,6 +69,8 @@ private:
     ports::driven::ForExecutingRobotMotion& motion_;
     Now now_;
     std::size_t run_number_{};
+    bool returning_base_{false};
+    bool has_origin_{false};
     std::string failure_reason_;
     std::vector<domain::TimingWarning> warnings_;
     std::vector<ScheduledMotion> motions_;

@@ -60,6 +60,7 @@ def main():
             steps = request["steps"]
             supported = all(step["requested_duration_s"] > 0 for step in steps)
             emit({"type": "response", "request_id": request_id, "accepted": supported,
+                  "origin": {"left": 72, "right": -23},
                   "error": "Unsupported duration" if not supported else ""})
             continue
         if operation == "shutdown":
@@ -87,6 +88,10 @@ def main():
             emit({"type": "response", "request_id": request_id, "accepted": False,
                   "error": "drive limit exceeded (-599 counts/s, robot.drive.max_speed=500 counts/s)"})
             continue
+        if operation == "return_to_origin" and request["origin"] != {"left": 72, "right": -23}:
+            emit({"type": "response", "request_id": request_id, "accepted": False,
+                  "error": "wrong origin"})
+            continue
         if operation == "manual_axial" and args.mode == "reject-manual":
             emit({"type": "response", "request_id": request_id, "accepted": False,
                   "error": "manual rejected"})
@@ -113,7 +118,7 @@ def main():
         elif operation == "start_positioning":
             emit({"type": "state", "channel": "positioning", "state": "running"})
             complete_later("positioning", 0.18, request_id, 0.51)
-        elif operation == "manual_axial":
+        elif operation in ("manual_axial", "return_to_origin"):
             emit({"type": "state", "channel": "manual", "state": "running", "request_id": request_id})
             emit({"type": "state", "channel": "manual", "state": "failed", "request_id": "stale"})
             complete_later("manual", 0.03, request_id, 0.03)

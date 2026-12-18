@@ -8,7 +8,7 @@
 namespace fencing::domain {
 
 enum class Handedness { Unknown, Left, Right };
-enum class DrillState { Idle, Starting, Running, Paused, Completed, Cancelled, Failed, EmergencyStopped };
+enum class DrillState { Idle, Starting, Running, Paused, Resetting, Completed, Cancelled, Failed, EmergencyStopped };
 enum class CommandError { None, InvalidInput, InvalidState, BackendUnavailable };
 enum class ExecutionState { Idle, Running, Succeeded, Failed };
 
@@ -35,6 +35,7 @@ inline const char* toString(DrillState state) {
         case DrillState::Starting: return "Starting";
         case DrillState::Running: return "Running";
         case DrillState::Paused: return "Paused";
+        case DrillState::Resetting: return "Resetting";
         case DrillState::Completed: return "Completed";
         case DrillState::Cancelled: return "Cancelled";
         case DrillState::Failed: return "Failed";

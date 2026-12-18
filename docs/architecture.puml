@@ -81,7 +81,7 @@ component "Fencing Robot Application\n<<technology-agnostic application>>" as Ap
     ' Internal collaboration
     DrillManager --> MovementLibrary : motion IDs and min/default/max durations
     DrillManager --> pExecuteMotion : manual movement / feedback
-    DrillManager --> MotionOrchestrator : validated schedule / pause / resume / restart
+    DrillManager --> MotionOrchestrator : validated schedule / pause / resume / reset
     MotionOrchestrator --> MovementLibrary : resolve movement + en-garde transition
     MotionOrchestrator --> SafetyCoordinator : authorize execution
     SafetyCoordinator --> EnergyEstimator : verify required energy

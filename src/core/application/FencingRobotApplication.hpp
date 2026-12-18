@@ -45,10 +45,12 @@ class FencingRobotApplication final :
             // ForDrillOperation
             domain::DrillState drillState() const override;
             bool startDrill(const std::string& drill_id) override;
+            void selectDrill(const std::string& drill_id, bool unsaved) override;
             bool cancelDrill() override;
             bool pauseDrill() override;
             bool resumeDrill() override;
-            bool restartDrill() override;
+            bool startCurrentDrill() override;
+            bool resetDrill() override;
             bool requestManualAxialMovement(double distance_m) override;
             bool requestManualRotation(double degrees) override;
             void requestEmergencyStop() override;
@@ -69,6 +71,7 @@ class FencingRobotApplication final :
 
         private:
             bool isIdleForManualControl() const;
+            bool checkReadiness(std::size_t motion_count);
             bool reject(std::string reason, domain::CommandError error = domain::CommandError::InvalidState);
             bool accepted();
             bool reportDrillFailure(const std::string& id);
@@ -84,6 +87,8 @@ class FencingRobotApplication final :
             MotionOrchestrator orchestrator_;
             domain::RobotConfiguration config_;
             std::string last_drill_id_;
+            std::string selected_drill_id_;
+            bool unsaved_edits_{};
             std::string pending_drill_id_;
             std::string last_error_;
             domain::CommandError command_error_{domain::CommandError::None};

@@ -38,6 +38,7 @@ QHttpServerResponse commandResult(bool accepted, const domain::RobotStatus& stat
     result.insert("accepted", accepted);
     if (accepted) {
         const bool pending = status.drill_state == domain::DrillState::Starting ||
+                             status.drill_state == domain::DrillState::Resetting ||
                              status.manual_state == domain::ExecutionState::Running;
         return json(result, pending ? Code::Accepted : Code::Ok);
     }
@@ -118,7 +119,7 @@ void HttpRemoteAdapter::refreshListener() {
                      .arg(listener->errorString()));
         return;
     }
-    for (const auto* path : {"status", "drill/pause", "drill/resume", "drill/restart",
+    for (const auto* path : {"status", "drill/start", "drill/pause", "drill/resume", "drill/reset",
                              "manual/axial", "emergency-stop"}) {
         server->route(QString("/api/v1/") + path, [this](const QHttpServerRequest& request) {
             return handle(request);
@@ -179,7 +180,8 @@ QHttpServerResponse HttpRemoteAdapter::handle(const QHttpServerRequest& request)
             return error(Code::BadRequest, "invalid_input", "Expected an empty JSON object");
         if (path == "/api/v1/drill/pause") accepted = control_.pauseDrill();
         else if (path == "/api/v1/drill/resume") accepted = control_.resumeDrill();
-        else if (path == "/api/v1/drill/restart") accepted = control_.restartDrill();
+        else if (path == "/api/v1/drill/start") accepted = control_.startCurrentDrill();
+        else if (path == "/api/v1/drill/reset") accepted = control_.resetDrill();
         else if (path == "/api/v1/emergency-stop") {
             control_.requestEmergencyStop();
             accepted = true;

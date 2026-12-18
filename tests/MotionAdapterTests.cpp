@@ -138,20 +138,38 @@ int main(int argc, char** argv) {
         CHECK(core.configureHandedness(domain::Handedness::Left) && core.calibrateRobot());
         CHECK(core.startDrill("sample"));
         CHECK(core.drillState() == domain::DrillState::Starting);
-        CHECK(!core.restartDrill() && !core.requestManualAxialMovement(0.1));
+        core.selectDrill("sample", false);
+        CHECK(!core.startCurrentDrill() && !core.requestManualAxialMovement(0.1));
         CHECK(core.cancelDrill());
         std::this_thread::sleep_for(150ms);
         core.tick();
         CHECK(core.drillState() == domain::DrillState::Cancelled);
         CHECK(core.checkRobotStatus().run_number == 0);
-        CHECK(!core.restartDrill());
-        CHECK(core.startDrill("sample"));
+        CHECK(core.startCurrentDrill());
         for (int i = 0; i < 100 && core.drillState() == domain::DrillState::Starting; ++i) {
             std::this_thread::sleep_for(5ms);
             core.tick();
         }
         CHECK(core.drillState() == domain::DrillState::Running);
-        CHECK(core.restartDrill());
+        CHECK(!core.startCurrentDrill());
+        CHECK(core.resetDrill());
+        CHECK(core.drillState() == domain::DrillState::Resetting);
+        for (int i = 0; i < 150 && core.drillState() == domain::DrillState::Resetting; ++i) {
+            std::this_thread::sleep_for(5ms);
+            core.tick();
+        }
+        CHECK(core.drillState() == domain::DrillState::Idle);
+        CHECK(adapter.pollManualFeedback().state == domain::ExecutionState::Succeeded);
+        CHECK(core.startCurrentDrill());
+        CHECK(core.resetDrill()); // Cancel an in-flight preflight before its reply arrives.
+        for (int i = 0; i < 150 && core.drillState() == domain::DrillState::Resetting; ++i) {
+            std::this_thread::sleep_for(5ms);
+            core.tick();
+        }
+        CHECK(core.drillState() == domain::DrillState::Idle);
+        CHECK(core.checkRobotStatus().run_number == 1);
+        CHECK(adapter.pollManualFeedback().state == domain::ExecutionState::Idle);
+        CHECK(core.startCurrentDrill());
         CHECK(core.drillState() == domain::DrillState::Starting);
         core.requestEmergencyStop();
         std::this_thread::sleep_for(150ms);
@@ -187,6 +205,14 @@ int main(int argc, char** argv) {
         } else {
             CHECK(status.last_error.find("Motion step 1 (cut_3") != std::string::npos);
             CHECK(status.last_error.find("arm did not reach its saved target") != std::string::npos);
+            CHECK(core.resetDrill());
+            for (int i = 0; i < 100 && core.drillState() == domain::DrillState::Resetting; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                core.tick();
+            }
+            CHECK(core.drillState() == domain::DrillState::Failed);
+            CHECK(core.checkRobotStatus().last_error.find("En Garde failed") != std::string::npos);
+            CHECK(adapter.pollManualFeedback().state == domain::ExecutionState::Idle);
         }
     }
     for (const auto* mode : {"legacy", "invalid-elapsed"}) {

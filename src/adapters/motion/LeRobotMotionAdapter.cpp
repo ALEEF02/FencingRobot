@@ -97,6 +97,7 @@ public:
         QJsonArray steps;
         for (const auto& plan : plans) steps.append(describeMotion(plan));
         timing_reply_.reset();
+        pending_origin_ = {};
         timing_id_ = std::to_string(next_request_id_);
         if (!writeMessage({{"op", "check_timing"}, {"steps", steps}}, Channel::Timing)) {
             timing_id_.clear();
@@ -113,7 +114,11 @@ public:
         pending_.erase(timing_id_);
         timing_id_.clear();
         if (!healthy()) return error_;
-        if (timing_reply_) return *timing_reply_;
+        if (timing_reply_) {
+            // Only commit the origin when the application consumes a successful preflight.
+            if (timing_reply_->empty()) origin_ = pending_origin_;
+            return *timing_reply_;
+        }
         return "Timed out checking the saved motion durations";
     }
 
@@ -184,6 +189,16 @@ public:
             manual_.feedback.state == domain::ExecutionState::Running) return false;
         return writeMessage({{"op", "manual_axial"}, {"distance_m", distance_m}},
                             Channel::Manual);
+    }
+
+    bool returnToOrigin() {
+        refreshHealth();
+        if (!healthy()) return false;
+        if (origin_.isEmpty()) {
+            setError("LeRobot bridge supplied no drill origin");
+            return false;
+        }
+        return writeMessage({{"op", "return_to_origin"}, {"origin", origin_}}, Channel::Manual);
     }
 
     bool ready() const { return ready_; }
@@ -310,6 +325,7 @@ private:
         const Channel channel = pending->second;
         pending_.erase(pending);
         if (channel == Channel::Timing) {
+            pending_origin_ = message.value("origin").toObject();
             timing_reply_ = message.value("accepted").toBool() ? std::string{} :
                 message.value("error").toString("Motion timing check failed").toStdString();
             return;
@@ -347,6 +363,8 @@ private:
     std::unordered_map<std::string, Channel> pending_;
     Clock::time_point last_heartbeat_{Clock::now()};
     std::optional<std::string> timing_reply_;
+    QJsonObject pending_origin_;
+    QJsonObject origin_;
     std::string timing_id_;
     Clock::time_point timing_deadline_{};
     std::string error_;
@@ -391,6 +409,10 @@ bool LeRobotMotionAdapter::cancel() { return implementation_->cancel(); }
 
 bool LeRobotMotionAdapter::commandManualAxialMovement(double distance_m) {
     return implementation_->manualAxial(distance_m);
+}
+
+bool LeRobotMotionAdapter::returnToOrigin() {
+    return implementation_->returnToOrigin();
 }
 
 bool LeRobotMotionAdapter::commandManualRotation(double) {
