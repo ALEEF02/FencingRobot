@@ -69,7 +69,8 @@ class FencingRobotApplication final :
 
         private:
             bool isIdleForManualControl() const;
-            bool reject(std::string reason);
+            bool reject(std::string reason, domain::CommandError error = domain::CommandError::InvalidState);
+            bool accepted();
             std::string validateDrill(const domain::Drill& drill) const;
             std::vector<domain::MovementDefinition> movements_;
 
@@ -82,6 +83,9 @@ class FencingRobotApplication final :
             MotionOrchestrator orchestrator_;
             domain::RobotConfiguration config_;
             std::string last_drill_id_;
+            std::string pending_drill_id_;
             std::string last_error_;
+            domain::CommandError command_error_{domain::CommandError::None};
+            domain::ExecutionState manual_state_{domain::ExecutionState::Idle};
 };
 } // namespace fencing::application

@@ -28,6 +28,7 @@ public:
                ports::driving::ForMonitoringRobot& monitoring,
                QString backend_label,
                QWidget* parent = nullptr);
+    void setRemoteStatus(const QString& message);
 
 private:
     bool addMotionStep(const QString& movement_id, double start_time_seconds);
@@ -63,6 +64,7 @@ private:
     QLabel* timeline_summary_{};
     QLabel* state_badge_{};
     QLabel* status_{};
+    QString remote_status_;
     QPushButton* start_button_{};
     bool draft_modified_{};
     std::size_t reported_run_{};

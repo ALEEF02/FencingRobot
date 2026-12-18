@@ -8,8 +8,19 @@
 namespace fencing::domain {
 
 enum class Handedness { Unknown, Left, Right };
-enum class DrillState { Idle, Running, Paused, Completed, Cancelled, Failed, EmergencyStopped };
+enum class DrillState { Idle, Starting, Running, Paused, Completed, Cancelled, Failed, EmergencyStopped };
+enum class CommandError { None, InvalidInput, InvalidState, BackendUnavailable };
 enum class ExecutionState { Idle, Running, Succeeded, Failed };
+
+inline const char* toString(ExecutionState state) {
+    switch (state) {
+        case ExecutionState::Idle: return "Idle";
+        case ExecutionState::Running: return "Running";
+        case ExecutionState::Succeeded: return "Succeeded";
+        case ExecutionState::Failed: return "Failed";
+    }
+    return "Unknown";
+}
 
 struct ExecutionFeedback {
     ExecutionState state{ExecutionState::Idle};
@@ -20,6 +31,7 @@ struct ExecutionFeedback {
 inline const char* toString(DrillState state) {
     switch (state) {
         case DrillState::Idle: return "Idle";
+        case DrillState::Starting: return "Starting";
         case DrillState::Running: return "Running";
         case DrillState::Paused: return "Paused";
         case DrillState::Completed: return "Completed";
@@ -110,6 +122,8 @@ struct RobotStatus {
     std::string last_error;
     std::size_t run_number{};
     std::vector<TimingWarning> timing_warnings;
+    ExecutionState manual_state{ExecutionState::Idle};
+    CommandError command_error{CommandError::None};
 };
 
 } // namespace fencing::domain

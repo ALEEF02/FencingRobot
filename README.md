@@ -6,7 +6,7 @@ Remote-controlled fencing dummy with preset & custom drills.
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake ninja-build qt6-base-dev libsqlite3-dev python3
+sudo apt install -y build-essential cmake ninja-build qt6-base-dev qt6-httpserver-dev qt6-websockets-dev libsqlite3-dev python3
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
@@ -20,6 +20,12 @@ cmake -S . -B build -DFENCING_BUILD_UI=OFF
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+### Remote control
+
+The UI requires Qt 6.4 or newer. It hosts an unauthenticated [HTTP/JSON API](docs/REMOTE_API.md) on `10.42.0.1:8080` by default. Configure the hotspot in the operating system. Anyone who can reach that address can issue commands. The Robot monitor shows the listener address or bind error.
+
+Pass `--remote-address=<IPv4>` and `--remote-port=<port>` to select a different local address and port, or `--disable-remote` to turn the server off. For a local simulation, run `./build/fencing_robot_ui --backend=sim --remote-address=127.0.0.1` and query `curl http://127.0.0.1:8080/api/v1/status`.
 
 ### Run the UI on a PI through SSH
 ```bash

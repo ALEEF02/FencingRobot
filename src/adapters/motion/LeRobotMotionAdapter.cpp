@@ -19,7 +19,7 @@ namespace {
 
 constexpr int kProtocolVersion = 1;
 
-enum class Channel { None, Motion, Positioning, Timing };
+enum class Channel { None, Motion, Positioning, Manual, Timing };
 
 struct Lane {
     std::string request_id;
@@ -90,24 +90,31 @@ public:
         process_.waitForFinished(500);
     }
 
-    std::string checkTiming(const std::vector<domain::MotionPlan>& plans) {
+    std::optional<std::string> checkTiming(const std::vector<domain::MotionPlan>& plans) {
         refreshHealth();
         if (!healthy()) return "LeRobot bridge is unavailable";
+        if (!timing_id_.empty()) return "A timing check is already pending";
         QJsonArray steps;
         for (const auto& plan : plans) steps.append(describeMotion(plan));
         timing_reply_.reset();
-        const auto id = std::to_string(next_request_id_);
-        if (!writeMessage({{"op", "check_timing"}, {"steps", steps}}, Channel::Timing))
+        timing_id_ = std::to_string(next_request_id_);
+        if (!writeMessage({{"op", "check_timing"}, {"steps", steps}}, Channel::Timing)) {
+            timing_id_.clear();
             return error_;
-
-        const auto deadline = Clock::now() + config_.startup_timeout;
-        while (healthy() && !timing_reply_ && Clock::now() < deadline) {
-            process_.waitForReadyRead(10);
-            refreshHealth();
         }
-        pending_.erase(id);
+        timing_deadline_ = Clock::now() + config_.startup_timeout;
+        return std::nullopt;
+    }
+
+    std::optional<std::string> pollTimingCheck() {
+        refreshHealth();
+        if (timing_id_.empty()) return "No pending timing check";
+        if (healthy() && !timing_reply_ && Clock::now() < timing_deadline_) return std::nullopt;
+        pending_.erase(timing_id_);
+        timing_id_.clear();
+        if (!healthy()) return error_;
         if (timing_reply_) return *timing_reply_;
-        return healthy() ? "Timed out checking the saved motion durations" : error_;
+        return "Timed out checking the saved motion durations";
     }
 
     bool startMotion(const domain::MotionPlan& plan) {
@@ -142,7 +149,7 @@ public:
 
     domain::ExecutionFeedback poll(Channel channel) {
         refreshHealth();
-        return channel == Channel::Motion ? motion_.feedback : positioning_.feedback;
+        return laneFor(channel).feedback;
     }
 
     bool simpleCommand(const char* operation) {
@@ -152,17 +159,21 @@ public:
     }
 
     bool cancel() {
+        pending_.erase(timing_id_);
+        timing_id_.clear();
         if (!simpleCommand("cancel")) return false;
         motion_ = {};
         positioning_ = {};
+        manual_ = {};
         return true;
     }
 
     bool manualAxial(double distance_m) {
         refreshHealth();
-        if (!healthy() || !std::isfinite(distance_m) || distance_m == 0.0) return false;
+        if (!healthy() || !std::isfinite(distance_m) || distance_m == 0.0 ||
+            manual_.feedback.state == domain::ExecutionState::Running) return false;
         return writeMessage({{"op", "manual_axial"}, {"distance_m", distance_m}},
-                            Channel::None);
+                            Channel::Manual);
     }
 
     bool ready() const { return ready_; }
@@ -172,6 +183,11 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+
+    Lane& laneFor(Channel channel) {
+        if (channel == Channel::Manual) return manual_;
+        return channel == Channel::Motion ? motion_ : positioning_;
+    }
 
     static int clampedMilliseconds(std::chrono::milliseconds duration) {
         return static_cast<int>(std::clamp<long long>(duration.count(), 0, 2147483647));
@@ -208,8 +224,8 @@ private:
             setError("Unable to write to LeRobot bridge");
             return false;
         }
-        if (channel == Channel::Motion || channel == Channel::Positioning) {
-            auto& lane = channel == Channel::Motion ? motion_ : positioning_;
+        if (channel == Channel::Motion || channel == Channel::Positioning || channel == Channel::Manual) {
+            auto& lane = laneFor(channel);
             lane = {request_id, {domain::ExecutionState::Running, {}}};
         }
         pending_[request_id] = channel;
@@ -255,9 +271,10 @@ private:
         if (type == "state") {
             const QString channel = message.value("channel").toString();
             const auto state = parseState(message.value("state").toString());
-            if (channel == "motion" || channel == "positioning") {
-                auto& lane = channel == "motion" ? motion_ : positioning_;
+            if (channel == "motion" || channel == "positioning" || channel == "manual") {
+                auto& lane = channel == "manual" ? manual_ : (channel == "motion" ? motion_ : positioning_);
                 const auto id = message.value("request_id");
+                if (channel == "manual" && lane.request_id.empty()) return;
                 if (!id.isUndefined() && (lane.request_id.empty() || id.toString().toStdString() != lane.request_id))
                     return;
                 domain::ExecutionFeedback feedback{state, {}};
@@ -278,8 +295,9 @@ private:
 
         const std::string id = message.value("request_id").toString().toStdString();
         const auto pending = pending_.find(id);
-        const Channel channel = pending == pending_.end() ? Channel::None : pending->second;
-        if (pending != pending_.end()) pending_.erase(pending);
+        if (pending == pending_.end()) return;
+        const Channel channel = pending->second;
+        pending_.erase(pending);
         if (channel == Channel::Timing) {
             timing_reply_ = message.value("accepted").toBool() ? std::string{} :
                 message.value("error").toString("Motion timing check failed").toStdString();
@@ -289,8 +307,8 @@ private:
 
         const std::string reason =
             message.value("error").toString("LeRobot bridge rejected command").toStdString();
-        if (channel == Channel::Motion || channel == Channel::Positioning) {
-            auto& lane = channel == Channel::Motion ? motion_ : positioning_;
+        if (channel == Channel::Motion || channel == Channel::Positioning || channel == Channel::Manual) {
+            auto& lane = laneFor(channel);
             if (lane.request_id != id) return;
             lane.feedback = {domain::ExecutionState::Failed, {}};
         }
@@ -298,6 +316,8 @@ private:
     }
 
     void failActive(std::string reason) {
+        if (manual_.feedback.state == domain::ExecutionState::Running)
+            manual_.feedback.state = domain::ExecutionState::Failed;
         if (motion_.feedback.state == domain::ExecutionState::Running) {
             motion_.feedback.state = domain::ExecutionState::Failed;
         }
@@ -315,10 +335,13 @@ private:
     bool calibrated_{};
     Lane motion_;
     Lane positioning_;
+    Lane manual_;
     std::uint64_t next_request_id_{1};
     std::unordered_map<std::string, Channel> pending_;
     Clock::time_point last_heartbeat_{Clock::now()};
     std::optional<std::string> timing_reply_;
+    std::string timing_id_;
+    Clock::time_point timing_deadline_{};
     std::string error_;
 };
 
@@ -327,8 +350,16 @@ LeRobotMotionAdapter::LeRobotMotionAdapter(LeRobotProcessConfig config)
 
 LeRobotMotionAdapter::~LeRobotMotionAdapter() = default;
 
-std::string LeRobotMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
+std::optional<std::string> LeRobotMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
     return implementation_->checkTiming(plans);
+}
+
+std::optional<std::string> LeRobotMotionAdapter::pollTimingCheck() {
+    return implementation_->pollTimingCheck();
+}
+
+domain::ExecutionFeedback LeRobotMotionAdapter::pollManualFeedback() {
+    return implementation_->poll(Channel::Manual);
 }
 
 bool LeRobotMotionAdapter::start(const domain::MotionPlan& plan) {

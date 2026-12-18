@@ -5,6 +5,7 @@
 #include "adapters/motion/UnimplementedMotionAdapters.hpp"
 #include "adapters/persistence/SqliteRobotDataAdapter.hpp"
 #include "adapters/power/PlaceholderPowerAdapter.hpp"
+#include "adapters/remote/HttpRemoteAdapter.hpp"
 #include "adapters/safety/PlaceholderSafePowerAdapter.hpp"
 #include "core/application/FencingRobotApplication.hpp"
 #include "ui/MainWindow.hpp"
@@ -20,6 +21,11 @@
 
 int main(int argc, char** argv) {
     QApplication qt(argc, argv);
+    fencing::adapters::RemoteOptions remote_options;
+    if (const auto error = remote_options.parse(qt.arguments()); !error.isEmpty()) {
+        qCritical().noquote() << error;
+        return 2;
+    }
     QString backend = "sim";
     QString database_path;
     QString lerobot_root;
@@ -103,6 +109,8 @@ int main(int argc, char** argv) {
         *motion, calibration, *data, power, health, safe_power);
 
     fencing::ui::MainWindow window(core, core, core, core, backend);
+    fencing::adapters::HttpRemoteAdapter remote(core, core, remote_options,
+        [&window](const QString& message) { window.setRemoteStatus(message); });
     window.showMaximized();
     QTimer timer;
     QObject::connect(&timer, &QTimer::timeout, [&core] { core.tick(); });

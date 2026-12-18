@@ -156,6 +156,19 @@ class BridgeControllerTests(unittest.TestCase):
             }
         )
 
+    def test_manual_feedback_identifies_each_request(self):
+        for distance in (-0.01, 0.01):
+            self.request("manual_axial", distance_m=distance)
+            running = self.messages[-2]
+            self.assertEqual(running["state"], "running")
+            self.controller.tick()
+            self.clock.now += 0.1
+            self.controller.tick()
+            finished = self.messages[-1]
+            self.assertEqual(finished["state"], "succeeded")
+            self.assertEqual(finished["request_id"], running["request_id"])
+            self.assertAlmostEqual(finished["elapsed_s"], 0.1)
+
     def test_combines_full_motion_and_positioning(self):
         self.request(
             "start_motion",

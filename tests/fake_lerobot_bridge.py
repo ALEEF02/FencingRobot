@@ -53,6 +53,10 @@ def main():
         operation = request.get("op")
         request_id = request.get("request_id")
         if operation == "check_timing":
+            if args.mode == "no-timing-reply":
+                continue
+            if args.mode == "slow-timing":
+                time.sleep(0.1)
             steps = request["steps"]
             supported = all(step["requested_duration_s"] > 0 for step in steps)
             emit({"type": "response", "request_id": request_id, "accepted": supported,
@@ -79,6 +83,10 @@ def main():
             )
             continue
 
+        if operation == "manual_axial" and args.mode == "reject-manual":
+            emit({"type": "response", "request_id": request_id, "accepted": False,
+                  "error": "manual rejected"})
+            continue
         emit({"type": "response", "request_id": request_id, "accepted": True})
         if operation == "start_motion":
             if args.mode == "stale" and previous_motion_id:
@@ -97,6 +105,10 @@ def main():
         elif operation == "start_positioning":
             emit({"type": "state", "channel": "positioning", "state": "running"})
             complete_later("positioning", 0.18, request_id, 0.51)
+        elif operation == "manual_axial":
+            emit({"type": "state", "channel": "manual", "state": "running", "request_id": request_id})
+            emit({"type": "state", "channel": "manual", "state": "failed", "request_id": "stale"})
+            complete_later("manual", 0.03, request_id, 0.03)
         elif operation == "cancel":
             emit({"type": "state", "channel": "motion", "state": "idle", "request_id": request_id})
             emit({"type": "state", "channel": "positioning", "state": "idle", "request_id": request_id})

@@ -102,9 +102,16 @@ FencingRobotApplication::FencingRobotApplication(
 	}
 }
 
-bool FencingRobotApplication::reject(std::string reason) {
+bool FencingRobotApplication::reject(std::string reason, domain::CommandError error) {
+	command_error_ = error;
 	last_error_ = std::move(reason);
 	return false;
+}
+
+bool FencingRobotApplication::accepted() {
+	command_error_ = domain::CommandError::None;
+	last_error_.clear();
+	return true;
 }
 
 std::vector<domain::Drill> FencingRobotApplication::listDrills() const {
@@ -149,8 +156,7 @@ std::string FencingRobotApplication::validateDrill(const domain::Drill& drill) c
 bool FencingRobotApplication::saveDrill(const domain::Drill& drill) {
 	if (auto issue = validateDrill(drill); !issue.empty()) return reject(issue);
 	if (!data_.saveDrill(drill)) return reject("Unable to store drill");
-	last_error_.clear();
-	return true;
+	return accepted();
 }
 
 bool FencingRobotApplication::startDrill(const std::string& id) {
@@ -170,39 +176,56 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 	const double demo_estimated_joules = static_cast<double>(drill->motion_steps.size()) * 10.0;
 	if (power.available_energy_joules < demo_estimated_joules)
 		return reject("Insufficient simulated energy");
-	if (!isIdleForManualControl()) return reject("A drill is already active");
+	if (!isIdleForManualControl()) return reject("A drill or manual movement is already active");
 	std::vector<domain::MotionPlan> plans;
 	for (const auto& step : drill->motion_steps) {
 		const auto movement = std::ranges::find(movements_, step.movement_id, &domain::MovementDefinition::id);
 		plans.push_back({*movement, config_.handedness, step.duration_seconds});
 	}
-	if (auto issue = motion_.checkTiming(plans); !issue.empty()) return reject(issue);
-	if (!orchestrator_.start(*drill, std::move(plans))) return reject("Motion backend rejected drill");
-	last_drill_id_ = id;
-	last_error_.clear();
-	return true;
+	if (!orchestrator_.start(*drill, std::move(plans))) {
+		const auto& error = orchestrator_.startError();
+		return reject(error.empty() ? "Motion backend rejected drill" : error,
+		              domain::CommandError::BackendUnavailable);
+	}
+	if (drillState() == domain::DrillState::Starting) pending_drill_id_ = id;
+	else last_drill_id_ = id;
+	return accepted();
 }
 
 bool FencingRobotApplication::cancelDrill() {
-	return orchestrator_.cancel();
+	if (drillState() != domain::DrillState::Starting && drillState() != domain::DrillState::Running &&
+	    drillState() != domain::DrillState::Paused) return reject("No active drill");
+	if (!orchestrator_.cancel()) return reject("Backend rejected cancellation", domain::CommandError::BackendUnavailable);
+	pending_drill_id_.clear();
+	return accepted();
 }
 
 domain::DrillState FencingRobotApplication::drillState() const {
 	return orchestrator_.state();
 }
 
-bool FencingRobotApplication::pauseDrill() { return orchestrator_.pause(); }
+bool FencingRobotApplication::pauseDrill() {
+	if (drillState() != domain::DrillState::Running) return reject("Pause requires a running drill");
+	if (!orchestrator_.pause()) return reject("Backend rejected pause", domain::CommandError::BackendUnavailable);
+	return accepted();
+}
 
-bool FencingRobotApplication::resumeDrill() { return orchestrator_.resume(); }
+bool FencingRobotApplication::resumeDrill() {
+	if (drillState() != domain::DrillState::Paused) return reject("Resume requires a paused drill");
+	if (!orchestrator_.resume()) return reject("Backend rejected resume", domain::CommandError::BackendUnavailable);
+	return accepted();
+}
 
 bool FencingRobotApplication::restartDrill() {
+	if (drillState() == domain::DrillState::Starting) return reject("A drill is starting");
 	if (last_drill_id_.empty()) return reject("No previous drill");
-	if (drillState() == domain::DrillState::Running || drillState() == domain::DrillState::Paused)
-		if (!orchestrator_.cancel()) return false;
+	if ((drillState() == domain::DrillState::Running || drillState() == domain::DrillState::Paused)
+	    && !cancelDrill()) return false;
 	return startDrill(last_drill_id_);
 }
 
 bool FencingRobotApplication::isIdleForManualControl() const {
+	if (manual_state_ == domain::ExecutionState::Running) return false;
 	switch (drillState()) {
 		case domain::DrillState::Idle:
 		case domain::DrillState::Completed:
@@ -213,20 +236,30 @@ bool FencingRobotApplication::isIdleForManualControl() const {
 }
 
 bool FencingRobotApplication::requestManualAxialMovement(double distance_m) {
+	if (!std::isfinite(distance_m) || distance_m == 0 || std::abs(distance_m) > 1.0)
+		return reject("Distance must be nonzero and between -1 and 1 metre", domain::CommandError::InvalidInput);
 	if (!isIdleForManualControl()) return reject("Manual base control requires idle state");
-	if (!std::isfinite(distance_m)) return reject("Invalid distance");
 	// TODO: validated speed/stability limits and dead-man timeout are required.
-	return motion_.commandManualAxialMovement(distance_m);
+	if (!motion_.commandManualAxialMovement(distance_m))
+		return reject("Backend rejected manual movement", domain::CommandError::BackendUnavailable);
+	manual_state_ = domain::ExecutionState::Running;
+	return accepted();
 }
 
 bool FencingRobotApplication::requestManualRotation(double degrees) {
 	if (!isIdleForManualControl()) return reject("Rotation requires idle state");
-	return std::isfinite(degrees) && motion_.commandManualRotation(degrees);
+	if (!std::isfinite(degrees)) return reject("Invalid rotation", domain::CommandError::InvalidInput);
+	if (!motion_.commandManualRotation(degrees))
+		return reject("Backend rejected rotation", domain::CommandError::BackendUnavailable);
+	return accepted();
 }
 
 void FencingRobotApplication::requestEmergencyStop() {
 	// Demonstrates domain latching only. NEVER rely on this for real E-stop.
 	orchestrator_.latchEmergencyStop();
+	pending_drill_id_.clear();
+	manual_state_ = domain::ExecutionState::Idle;
+	command_error_ = domain::CommandError::None;
 	safe_power_.requestEmergencyShutdown();
 	last_error_ = "Emergency stop latched";
 }
@@ -239,8 +272,7 @@ bool FencingRobotApplication::configureHandedness(domain::Handedness handedness)
 	// TODO: read mechanical handedness sensing and validate physical alignment.
 	config_.handedness = handedness;
 	if (!data_.saveConfiguration(config_)) return reject("Failed to persist handedness");
-	last_error_.clear();
-	return true;
+	return accepted();
 }
 bool FencingRobotApplication::calibrateRobot() {
 	if (!isIdleForManualControl()) return reject("Calibration requires idle state");
@@ -248,13 +280,12 @@ bool FencingRobotApplication::calibrateRobot() {
 	// TODO: persist actual per-joint calibration results, not just this flag.
 	config_.calibrated = true;
 	if (!data_.saveConfiguration(config_)) return reject("Failed to persist calibration");
-	last_error_.clear();
-	return true;
+	return accepted();
 }
 domain::RobotConfiguration FencingRobotApplication::configuration() const { return config_; }
 domain::RobotStatus FencingRobotApplication::checkRobotStatus() const {
 	return {drillState(), power_.readPower(), health_.readHealth(), config_, last_error_,
-			orchestrator_.runNumber(), orchestrator_.completedWarnings()};
+			orchestrator_.runNumber(), orchestrator_.completedWarnings(), manual_state_, command_error_};
 }
 bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& movement) {
 	// TODO(reqFunctionalCreateMoves): implement range, collision, start/end,
@@ -262,5 +293,22 @@ bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& mov
 	(void)movement;
 	return reject("Movement authoring not implemented (Could requirement)");
 }
-void FencingRobotApplication::tick() { orchestrator_.tick(); }
+void FencingRobotApplication::tick() {
+	if (manual_state_ == domain::ExecutionState::Running) {
+		manual_state_ = motion_.pollManualFeedback().state;
+		if (manual_state_ == domain::ExecutionState::Failed)
+			reject("Manual movement failed", domain::CommandError::BackendUnavailable);
+	}
+	const auto previous = drillState();
+	orchestrator_.tick();
+	if (previous == domain::DrillState::Starting && drillState() != previous) {
+		if (drillState() == domain::DrillState::Running || drillState() == domain::DrillState::Completed)
+			last_drill_id_ = pending_drill_id_;
+		pending_drill_id_.clear();
+	}
+	if (previous != drillState() && drillState() == domain::DrillState::Failed) {
+		const auto& error = orchestrator_.startError();
+		reject(error.empty() ? "Drill execution failed" : error, domain::CommandError::BackendUnavailable);
+	}
+}
 } // namespace fencing::application

@@ -898,8 +898,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     reposition_title->setObjectName("pageTitle");
     reposition_layout->addWidget(reposition_title);
     auto* reposition_help = new QLabel(
-        "Manual movement is available only while no drill is running.\n"
-        "These controls remain simulation-only until hardware limits and a dead-man control exist.");
+        "Adjust distance between drills. Positive values move forward, negative values move backward.");
     reposition_help->setObjectName("subtle");
     reposition_layout->addWidget(reposition_help);
     auto* reposition_panel = new QFrame;
@@ -935,13 +934,16 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     status_panel->setProperty("role", "panel");
     auto* status_layout = new QVBoxLayout(status_panel);
     status_ = new QLabel;
+    status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     status_layout->addWidget(status_);
     auto* status_button = actionButton("Refresh status");
     status_layout->addWidget(status_button, 0, Qt::AlignLeft);
-    monitoring_layout->addWidget(status_panel);
-    monitoring_layout->addStretch();
+    auto* status_scroll = new QScrollArea;
+    status_scroll->setWidgetResizable(true);
+    status_scroll->setWidget(status_panel);
+    monitoring_layout->addWidget(status_scroll);
     pages_->addWidget(monitoring_page);
 
     // Configuration page ---------------------------------------------------
@@ -1218,6 +1220,11 @@ void MainWindow::refreshSavedDrills() {
     if (previous >= 0) saved_drills_->setCurrentIndex(previous);
 }
 
+void MainWindow::setRemoteStatus(const QString& message) {
+    remote_status_ = message;
+    refreshStatus();
+}
+
 void MainWindow::refreshStatus() {
     const auto status = monitoring_.checkRobotStatus();
     const QString hand = status.configuration.handedness == domain::Handedness::Left
@@ -1229,12 +1236,14 @@ void MainWindow::refreshStatus() {
     status_->setText(
         QString("DRILL STATE\n%1\n\nROBOT CONFIGURATION\nHandedness: %2\n"
                 "Calibration: %3\n\nPOWER\n%4% available (simulated)\n\n"
-                "HARDWARE HEALTH\n%5 (simulated)\n\nLAST MESSAGE\n%6")
+                "HARDWARE HEALTH\n%5 (simulated)\n\nMANUAL MOVEMENT\n%6\n\nREMOTE API\n%7\n\nLAST MESSAGE\n%8")
             .arg(domain::toString(status.drill_state))
             .arg(hand)
             .arg(status.configuration.calibrated ? "Complete (simulated)" : "Required")
             .arg(status.power.charge_percent, 0, 'f', 1)
             .arg(status.health.healthy ? "Healthy" : "Fault")
+            .arg(domain::toString(status.manual_state))
+            .arg(remote_status_)
             .arg(QString::fromStdString(status.last_error.empty() ? "None" : status.last_error)));
     if (!status.timing_warnings.empty()) {
         QStringList rows;

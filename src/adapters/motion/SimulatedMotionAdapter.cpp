@@ -3,13 +3,21 @@
 #include <cmath>
 
 namespace fencing::adapters {
-std::string SimulatedMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
+std::optional<std::string> SimulatedMotionAdapter::checkTiming(const std::vector<domain::MotionPlan>& plans) {
     for (std::size_t i = 0; i < plans.size(); ++i) {
         const double duration = plans[i].requested_duration_seconds;
         if (!std::isfinite(duration) || duration <= 0)
             return "Motion step " + std::to_string(i + 1) + " needs a finite positive duration";
     }
-    return {};
+    return std::string{};
+}
+
+bool SimulatedMotionAdapter::commandManualAxialMovement(double distance_m) {
+    if (manual_.feedback.state == domain::ExecutionState::Running ||
+        !std::isfinite(distance_m) || distance_m == 0) return false;
+    constexpr double speed_mps = 0.1;
+    manual_ = {std::abs(distance_m) / speed_mps, {domain::ExecutionState::Running, {}}, now_()};
+    return true;
 }
 
 bool SimulatedMotionAdapter::start(const domain::MotionPlan& plan) {
@@ -71,6 +79,7 @@ bool SimulatedMotionAdapter::resume() {
 bool SimulatedMotionAdapter::cancel() {
     motion_.feedback = {};
     positioning_.feedback = {};
+    manual_.feedback = {};
     paused_ = false;
     return true;
 }

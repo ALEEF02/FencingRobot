@@ -44,12 +44,15 @@ endif()
 if(FENCING_BUILD_UI)
     find_package(Qt6 COMPONENTS Widgets QUIET)
     if(Qt6_FOUND)
+        find_package(Qt6 6.4 REQUIRED COMPONENTS Network HttpServer)
+        add_library(fencing_remote_adapter STATIC src/adapters/remote/HttpRemoteAdapter.cpp)
+        target_link_libraries(fencing_remote_adapter PUBLIC fencing_core Qt6::Network Qt6::HttpServer)
         add_executable(fencing_robot_ui
             src/main/main.cpp
             src/ui/MainWindow.cpp
         )
         target_link_libraries(fencing_robot_ui PRIVATE
-            fencing_core fencing_adapters fencing_lerobot_adapter Qt6::Widgets)
+            fencing_core fencing_adapters fencing_lerobot_adapter fencing_remote_adapter Qt6::Widgets)
         message(STATUS "Qt 6 Widgets found: building fencing_robot_ui")
     else()
         message(WARNING "Qt 6 Widgets not found: UI target skipped; core tests can still build. Install qt6-base-dev.")
@@ -67,6 +70,10 @@ if(FENCING_BUILD_TESTS)
     add_test(NAME adapter_tests COMMAND fencing_adapter_tests)
 
     if(TARGET fencing_robot_ui)
+        add_executable(fencing_remote_tests tests/RemoteTests.cpp)
+        target_link_libraries(fencing_remote_tests PRIVATE fencing_remote_adapter fencing_adapters)
+        add_test(NAME remote_tests COMMAND fencing_remote_tests)
+        set_tests_properties(remote_tests PROPERTIES TIMEOUT 25)
         add_executable(fencing_composer_tests tests/ComposerTests.cpp src/ui/MainWindow.cpp)
         target_link_libraries(fencing_composer_tests PRIVATE fencing_adapters Qt6::Widgets)
         add_test(NAME composer_tests COMMAND fencing_composer_tests -platform offscreen)
@@ -77,7 +84,7 @@ if(FENCING_BUILD_TESTS)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_executable(fencing_motion_adapter_tests tests/MotionAdapterTests.cpp)
-            target_link_libraries(fencing_motion_adapter_tests PRIVATE fencing_lerobot_adapter Qt6::Core)
+            target_link_libraries(fencing_motion_adapter_tests PRIVATE fencing_lerobot_adapter fencing_adapters Qt6::Core)
             target_compile_definitions(fencing_motion_adapter_tests PRIVATE
                 FENCING_TEST_PYTHON="${Python3_EXECUTABLE}"
                 FENCING_FAKE_BRIDGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_lerobot_bridge.py"

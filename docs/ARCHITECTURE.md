@@ -15,11 +15,13 @@ The requirement to split `For Maintaining the Robot` has been applied:
 
 | Interface | Role |
 |---|---|
-| `ForManagingDrills` | Save, list, start and cancel drills |
-| `ForDrillOperation` | Pause, resume, restart, manual axial/idle rotation, E-stop request |
+| `ForManagingDrills` | Save, list and validate drills |
+| `ForDrillOperation` | Start, cancel, pause, resume, restart, manual axial/idle rotation, E-stop request |
 | `ForConfiguringRobot` | Configuration and calibration |
 | `ForMonitoringRobot` | Read-only status |
 | `ForAuthoringMovements` | Optional custom movement definition |
+
+The onboard UI and [HTTP remote adapter](REMOTE_API.md) share `ForDrillOperation` and `ForMonitoringRobot` on the application thread. The HTTP adapter exposes a subset of commands. The core checks operating state and manual distance for both callers. The orchestrator polls pending LeRobot timing checks during `Starting`, before the drill clock starts.
 
 ### Driven ports
 

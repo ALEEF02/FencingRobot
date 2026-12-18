@@ -46,7 +46,8 @@ int main() {
     CHECK(app.calibrateRobot());
     domain::MotionPlan invalid_plan{};
     invalid_plan.requested_duration_seconds = -1.0;
-    CHECK(!motion.checkTiming({invalid_plan}).empty());
+    const auto invalid_timing = motion.checkTiming({invalid_plan});
+    CHECK(invalid_timing && !invalid_timing->empty());
     const domain::Drill short_drill{
         .id = "short_test", .name = "Independent lanes",
         .motion_steps = {{"timing_fixture", 0.0, 0.75}, {"timing_fixture", 0.75, 1.25}},
@@ -110,6 +111,17 @@ int main() {
     CHECK(slow.observed_duration == slow.requested_duration);
     CHECK(slow.backend_duration && std::abs(*slow.backend_duration - 0.95) < 1e-6);
     CHECK(app.requestManualRotation(360.0));
+    CHECK(!app.requestManualAxialMovement(0));
+    CHECK(!app.requestManualAxialMovement(-1.01));
+    CHECK(!app.requestManualAxialMovement(NAN));
+    CHECK(app.checkRobotStatus().command_error == domain::CommandError::InvalidInput);
+    CHECK(app.requestManualAxialMovement(-1));
+    CHECK(app.checkRobotStatus().last_error.empty());
+    CHECK(!app.requestManualAxialMovement(0.5));
+    CHECK(!app.startDrill("sample"));
+    CHECK(!app.restartDrill());
+    advance(10s, 10s);
+    CHECK(app.checkRobotStatus().manual_state == domain::ExecutionState::Succeeded);
     CHECK(!app.saveMovement({.id="user_move", .display_name="Custom"}));
 
     CHECK(app.restartDrill());

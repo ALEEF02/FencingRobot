@@ -1,4 +1,10 @@
 #include "adapters/motion/LeRobotMotionAdapter.hpp"
+#include "adapters/calibration/PlaceholderCalibrationAdapters.hpp"
+#include "adapters/health/PlaceholderHealthAdapter.hpp"
+#include "adapters/persistence/InMemoryRobotDataAdapter.hpp"
+#include "adapters/power/PlaceholderPowerAdapter.hpp"
+#include "adapters/safety/PlaceholderSafePowerAdapter.hpp"
+#include "core/application/FencingRobotApplication.hpp"
 
 #include <QCoreApplication>
 
@@ -51,6 +57,14 @@ fencing::domain::ExecutionState waitForTerminal(Poll poll) {
 
 } // namespace
 
+std::optional<std::string> waitForTiming(fencing::adapters::LeRobotMotionAdapter& adapter) {
+    for (int attempt = 0; attempt < 250; ++attempt) {
+        if (auto result = adapter.pollTimingCheck()) return result;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return std::nullopt;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     using namespace fencing;
@@ -61,15 +75,16 @@ int main(int argc, char** argv) {
         CHECK(adapter.isCalibrated());
         auto invalid = testPlan();
         invalid.requested_duration_seconds = 0;
-        CHECK(adapter.checkTiming({testPlan(), invalid}) == "Unsupported duration");
-        CHECK(adapter.checkTiming({testPlan()}).empty());
+        CHECK(!adapter.checkTiming({testPlan(), invalid}));
+        CHECK(waitForTiming(adapter) == "Unsupported duration");
+        CHECK(!adapter.checkTiming({testPlan()}));
+        CHECK(waitForTiming(adapter) == "");
         CHECK(adapter.start(testPlan()));
         CHECK(adapter.start(domain::PositioningStep{0.0, 0.15, 0.5}));
         CHECK(adapter.pollMotion() == domain::ExecutionState::Running);
         CHECK(adapter.pollPositioning() == domain::ExecutionState::Running);
         CHECK(adapter.pause());
         CHECK(adapter.resume());
-        CHECK(adapter.commandManualAxialMovement(0.25));
         CHECK(!adapter.commandManualRotation(45.0));
         const auto motion_result = waitForTerminal([&] { return adapter.pollMotion(); });
         if (motion_result != domain::ExecutionState::Succeeded) {
@@ -81,11 +96,69 @@ int main(int argc, char** argv) {
               domain::ExecutionState::Succeeded);
         CHECK(adapter.pollMotionFeedback().elapsed_seconds == 1.73);
         CHECK(adapter.pollPositioningFeedback().elapsed_seconds == 0.51);
+        CHECK(adapter.commandManualAxialMovement(0.25));
+        CHECK(!adapter.commandManualAxialMovement(-0.1));
+        CHECK(waitForTerminal([&] { return adapter.pollManualFeedback().state; }) ==
+              domain::ExecutionState::Succeeded);
+        CHECK(adapter.pollManualFeedback().elapsed_seconds == 0.03);
         CHECK(adapter.cancel());
         CHECK(!adapter.pollMotionFeedback().elapsed_seconds);
         CHECK(!adapter.pollPositioningFeedback().elapsed_seconds);
     }
 
+    {
+        adapters::LeRobotMotionAdapter adapter(configFor("reject-manual"));
+        CHECK(adapter.commandManualAxialMovement(-0.1));
+        CHECK(waitForTerminal([&] { return adapter.pollManualFeedback().state; }) ==
+              domain::ExecutionState::Failed);
+    }
+    {
+        adapters::LeRobotMotionAdapter adapter(configFor("slow-timing"));
+        auto invalid = testPlan();
+        invalid.requested_duration_seconds = 0;
+        CHECK(!adapter.checkTiming({invalid}));
+        CHECK(adapter.cancel());
+        CHECK(!adapter.checkTiming({testPlan()}));
+        CHECK(waitForTiming(adapter) == "");
+    }
+    {
+        adapters::LeRobotMotionAdapter adapter(configFor("no-timing-reply"));
+        CHECK(!adapter.checkTiming({testPlan()}));
+        CHECK(waitForTiming(adapter) == "Timed out checking the saved motion durations");
+    }
+    {
+        using namespace std::chrono_literals;
+        adapters::LeRobotMotionAdapter adapter(configFor("slow-timing"));
+        adapters::SimulatedCalibrationAdapter calibration;
+        adapters::InMemoryRobotDataAdapter data;
+        adapters::DemoPowerAdapter power;
+        adapters::DemoHealthAdapter health;
+        adapters::DemoSafePowerAdapter safe;
+        application::FencingRobotApplication core(adapter, calibration, data, power, health, safe);
+        CHECK(core.configureHandedness(domain::Handedness::Left) && core.calibrateRobot());
+        CHECK(core.startDrill("sample"));
+        CHECK(core.drillState() == domain::DrillState::Starting);
+        CHECK(!core.restartDrill() && !core.requestManualAxialMovement(0.1));
+        CHECK(core.cancelDrill());
+        std::this_thread::sleep_for(150ms);
+        core.tick();
+        CHECK(core.drillState() == domain::DrillState::Cancelled);
+        CHECK(core.checkRobotStatus().run_number == 0);
+        CHECK(!core.restartDrill());
+        CHECK(core.startDrill("sample"));
+        for (int i = 0; i < 100 && core.drillState() == domain::DrillState::Starting; ++i) {
+            std::this_thread::sleep_for(5ms);
+            core.tick();
+        }
+        CHECK(core.drillState() == domain::DrillState::Running);
+        CHECK(core.restartDrill());
+        CHECK(core.drillState() == domain::DrillState::Starting);
+        core.requestEmergencyStop();
+        std::this_thread::sleep_for(150ms);
+        core.tick();
+        CHECK(core.drillState() == domain::DrillState::EmergencyStopped);
+        CHECK(core.checkRobotStatus().run_number == 1);
+    }
     for (const auto* mode : {"legacy", "invalid-elapsed"}) {
         adapters::LeRobotMotionAdapter adapter(configFor(mode));
         CHECK(adapter.start(testPlan()));

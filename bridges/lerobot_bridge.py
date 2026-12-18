@@ -123,6 +123,7 @@ class ActivePositioning:
 
 @dataclass
 class ActiveManualMovement:
+    request_id: str | None
     direction: int
     speed_counts: int
     clock: ActivityClock
@@ -296,6 +297,7 @@ class BridgeController:
             targets = {wheel: value + delta_counts for wheel, value in start.items()}
         duration = abs(distance_m) / self.settings.manual_speed_mps
         self.manual = ActiveManualMovement(
+            request_id=request.get("request_id"),
             direction=direction,
             speed_counts=speed_counts,
             clock=ActivityClock(self.clock()),
@@ -303,7 +305,7 @@ class BridgeController:
             targets=targets,
             dry_duration_s=duration,
         )
-        self._state("manual", "running")
+        self._state("manual", "running", request_id=self.manual.request_id)
 
     def _pause(self) -> None:
         if self.paused:
@@ -334,7 +336,7 @@ class BridgeController:
             self.robot.stop()
         self._state("motion", "idle", request_id=request_id)
         self._state("positioning", "idle", request_id=request_id)
-        self._state("manual", "idle")
+        self._state("manual", "idle", request_id=request_id)
 
     def _motion_target(self, now: float) -> dict[str, float] | None:
         if self.motion is None:
@@ -413,12 +415,14 @@ class BridgeController:
             if not self.hardware_enabled
             else not any(speeds.values())
         )
+        request_id = self.manual.request_id
         if completed:
             self.manual = None
-            self._state("manual", "succeeded")
+            self._state("manual", "succeeded", request_id=request_id, elapsed_s=elapsed)
         elif elapsed >= self.manual.timeout_s:
             self.manual = None
-            self._state("manual", "failed", "manual axial movement timed out")
+            self._state("manual", "failed", "manual axial movement timed out",
+                        request_id=request_id, elapsed_s=elapsed)
 
     def _respond(self, request_id, accepted: bool, error: str | None = None) -> None:
         response = {

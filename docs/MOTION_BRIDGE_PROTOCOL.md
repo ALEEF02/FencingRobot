@@ -35,6 +35,8 @@ Every request has a string `request_id`. The adapter supports:
 
 The adapter calls `check_timing` before either lane starts. It resolves each recording for the selected hand and identifies the first unavailable occurrence in its response. Both dry-run and hardware playback use `requested_duration_s` as the occurrence duration. Hardware playback remaps elapsed requested time to the recording's native timeline, stretching or compressing the prerecorded trajectory while preserving its start and final poses. A missing recording or invalid duration rejects the request.
 
+While `check_timing` is pending the application reports `Starting` and polls for a response on each tick. Playback begins only after a successful matching response. Cancellation or a software stop invalidates that request. A timeout or rejection fails the pending start.
+
 Motion and positioning are separate concurrent channels. `pause`, `resume`, and `cancel` affect both. Manual axial movement requires both channels to be idle. Manual rotation is rejected in C++ and has no bridge operation.
 
 The bridge acknowledges whether it accepted each request:
@@ -56,7 +58,7 @@ The bridge reports channel changes independently:
 {"protocol":1,"type":"state","channel":"motion","state":"failed","request_id":"1","elapsed_s":3.51,"error":"arm did not reach its saved target"}
 ```
 
-Channels are `motion`, `positioning`, and `manual`. States are `idle`, `running`, `succeeded`, and `failed`. The C++ port exposes cached motion and positioning states; manual reports are useful for diagnostics but are not exposed as a separate poll method.
+Channels are `motion`, `positioning`, and `manual`. States are `idle`, `running`, `succeeded`, and `failed`. The C++ port exposes independent feedback for each channel. Manual running and terminal events echo the `manual_axial` request ID. The application blocks further manual moves and drill starts while that move is active.
 
 Motion and positioning completion events echo the start request ID. The adapter checks that ID against the current occurrence on the same lane. The bridge measures elapsed seconds on its monotonic clock, excluding pauses. For hardware motion, the interval includes the final arm observation. For timed positioning, it ends when the bridge returns from sending the final base command. Dry-run measures the active interval on the bridge clock without sending commands.
 

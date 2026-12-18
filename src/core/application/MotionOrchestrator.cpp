@@ -8,10 +8,17 @@ namespace fencing::application {
 
 bool MotionOrchestrator::start(
     const domain::Drill& drill, std::vector<domain::MotionPlan> plans) {
-    if (state_ == domain::DrillState::Running || state_ == domain::DrillState::Paused ||
+    if (state_ == domain::DrillState::Starting ||
+        state_ == domain::DrillState::Running || state_ == domain::DrillState::Paused ||
         state_ == domain::DrillState::EmergencyStopped || drill.motion_steps.empty() ||
         plans.size() != drill.motion_steps.size()) return false;
 
+    start_error_.clear();
+    const auto timing = motion_.checkTiming(plans);
+    if (timing && !timing->empty()) {
+        start_error_ = *timing;
+        return false;
+    }
     std::vector<ScheduledMotion> motions;
     motions.reserve(plans.size());
     for (std::size_t i = 0; i < plans.size(); ++i)
@@ -31,19 +38,27 @@ bool MotionOrchestrator::start(
     });
 
     warnings_.clear();
-    ++run_number_;
     motions_ = std::move(motions);
     positionings_ = std::move(positionings);
     active_motion_index_.reset();
     active_positioning_index_.reset();
     elapsed_before_pause_ = Clock::duration::zero();
-    last_resumed_at_ = now_();
-    state_ = domain::DrillState::Running;
+    if (!timing) {
+        state_ = domain::DrillState::Starting;
+        return true;
+    }
+    beginPlayback();
 
     // This also starts any steps whose start time is zero.
     tick();
     return state_ == domain::DrillState::Running ||
            state_ == domain::DrillState::Completed;
+}
+
+void MotionOrchestrator::beginPlayback() {
+    ++run_number_;
+    last_resumed_at_ = now_();
+    state_ = domain::DrillState::Running;
 }
 
 double MotionOrchestrator::elapsedSeconds() const {
@@ -191,6 +206,17 @@ bool MotionOrchestrator::timelinesComplete() const {
 }
 
 void MotionOrchestrator::tick() {
+    if (state_ == domain::DrillState::Starting) {
+        const auto timing = motion_.pollTimingCheck();
+        if (!timing) return;
+        if (!timing->empty()) {
+            start_error_ = *timing;
+            clearSchedule();
+            state_ = domain::DrillState::Failed;
+            return;
+        }
+        beginPlayback();
+    }
     if (state_ != domain::DrillState::Running) return;
 
     const double elapsed_seconds = elapsedSeconds();
@@ -232,12 +258,14 @@ void MotionOrchestrator::clearSchedule() {
 }
 
 bool MotionOrchestrator::cancel() {
-    if (state_ != domain::DrillState::Running &&
+    if (state_ != domain::DrillState::Starting &&
+        state_ != domain::DrillState::Running &&
         state_ != domain::DrillState::Paused) {
         return false;
     }
 
-    if (!motion_.cancel()) return false;
+    // A cancelled preflight must never dispatch a step, even if the bridge has exited.
+    if (!motion_.cancel() && state_ != domain::DrillState::Starting) return false;
 
     clearSchedule();
     state_ = domain::DrillState::Cancelled;

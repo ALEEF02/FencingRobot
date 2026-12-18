@@ -8,6 +8,7 @@
 #include "ui/MainWindow.hpp"
 
 #include <QApplication>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QInputDialog>
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
                              .maximum_duration_seconds = 3.0}));
     application::FencingRobotApplication app(motion, calibration, data, power, health, safe, [&] { return host_time; });
     ui::MainWindow window(app, app, app, app, "simulation");
+    window.setRemoteStatus("http://127.0.0.1:8080");
     window.show();
     qt.processEvents();
 
@@ -94,6 +96,9 @@ int main(int argc, char** argv) {
         return nullptr;
     };
     auto* start_button = button("Start selected drill");
+    CHECK(std::ranges::any_of(window.findChildren<QLabel*>(), [](const QLabel* label) {
+        return label->text().contains("http://127.0.0.1:8080");
+    }));
     CHECK(start_button);
     QWidget* timeline = nullptr;
     for (auto* widget : window.findChildren<QWidget*>())

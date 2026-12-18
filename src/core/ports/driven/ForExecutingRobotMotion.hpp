@@ -5,13 +5,15 @@ namespace fencing::ports::driven {
 class ForExecutingRobotMotion {
 public:
     virtual ~ForExecutingRobotMotion() = default;
-    // Check the whole drill before starting either lane. Empty means supported.
-    virtual std::string checkTiming(const std::vector<domain::MotionPlan>& plans) = 0;
+    // No value while pending, empty string on success, otherwise a rejection reason.
+    virtual std::optional<std::string> checkTiming(const std::vector<domain::MotionPlan>& plans) = 0;
+    virtual std::optional<std::string> pollTimingCheck() = 0;
     // Nonblocking start. poll() reports progression; implementation owns timing.
     virtual bool start(const domain::MotionPlan& plan) = 0;
     virtual bool start(const domain::PositioningStep& step) = 0;
     virtual domain::ExecutionFeedback pollMotionFeedback() = 0;
     virtual domain::ExecutionFeedback pollPositioningFeedback() = 0;
+    virtual domain::ExecutionFeedback pollManualFeedback() = 0;
     domain::ExecutionState pollMotion() { return pollMotionFeedback().state; }
     domain::ExecutionState pollPositioning() { return pollPositioningFeedback().state; }
     // These are each for both Motion and Positioning simultaneously
