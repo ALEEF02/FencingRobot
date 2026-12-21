@@ -9,10 +9,12 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -21,6 +23,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
+#include <QStyleHints>
+#include <QtTest/QTest>
 #include <chrono>
 #include <QTimer>
 #include <algorithm>
@@ -235,6 +239,61 @@ int main(int argc, char** argv) {
     button("Forward")->click();
     auto handles = motionHandles(*timeline);
     CHECK(handles.size() == 2);
+    // Exercise Qt's touch-to-mouse delivery, including a pause mid-drag.
+    auto* screen = QTest::createTouchDevice();
+    auto* hints = QApplication::styleHints();
+    const int normal_hold = hints->mousePressAndHoldInterval();
+    hints->setMousePressAndHoldInterval(80);
+    const QPoint center = ((handles[0] + handles[1]) / 2).toPoint();
+    const QPoint moved = center + QPoint(30, 0);
+    auto touch = QTest::touchEvent(timeline, screen, false);
+    const QPoint tap = center - QPoint(120, 0);
+    touch.press(0, tap, timeline).commit();
+    touch.release(0, tap, timeline).commit();
+    QTest::qWait(150);
+    CHECK(!QApplication::activePopupWidget() && motionHandles(*timeline) == handles);
+    touch.press(0, center, timeline).commit();
+    touch.move(0, moved, timeline).commit();
+    QTest::qWait(150);
+    CHECK(!QApplication::activePopupWidget());
+    touch.release(0, moved, timeline).commit();
+    auto moved_handles = motionHandles(*timeline);
+    CHECK(moved_handles.size() == 2 && moved_handles[0].x() == handles[0].x() + 30);
+    const QPoint edge = moved_handles[1].toPoint();
+    const QPoint shorter = edge - QPoint(30, 0);
+    touch.press(0, edge, timeline).commit();
+    touch.move(0, shorter, timeline).commit();
+    QTest::qWait(150);
+    CHECK(!QApplication::activePopupWidget());
+    touch.release(0, shorter, timeline).commit();
+    auto shorter_handles = motionHandles(*timeline);
+    CHECK(shorter_handles.size() == 2 && shorter_handles[1].x() == moved_handles[1].x() - 30);
+
+    const QPoint lower_lane(center.x(), timeline->height() * 3 / 4);
+    for (const auto point : {moved, lower_lane}) {
+        touch.press(0, point, timeline).commit();
+        touch.move(0, point + QPoint(1, 1), timeline).commit();
+        CHECK(QTest::qWaitFor([] { return QApplication::activePopupWidget() != nullptr; }, 1000));
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        CHECK(menu);
+        touch.release(0, point, timeline).commit();
+        CHECK(menu->isVisible());
+        CHECK(menu->actions().first()->isVisible() == (point == moved));
+        auto* remove_step = menu->actions().last();
+        CHECK(remove_step->text() == "Remove step");
+        const auto target = menu->actionGeometry(remove_step).center();
+        QTest::touchEvent(menu, screen).press(0, target, menu);
+        QTest::touchEvent(menu, screen).release(0, target, menu);
+        CHECK(!menu->isVisible() && motionHandles(*timeline).empty());
+    }
+    CHECK(edits(false));
+    hints->setMousePressAndHoldInterval(normal_hold);
+    button("Timing fixture")->click();
+    button("Forward")->click();
+    QContextMenuEvent right_click(QContextMenuEvent::Mouse, center, timeline->mapToGlobal(center));
+    QApplication::sendEvent(timeline, &right_click);
+    CHECK(qobject_cast<QMenu*>(QApplication::activePopupWidget()));
+    QApplication::activePopupWidget()->close();
     zoom->setValue(zoom->maximum());
     qt.processEvents();
     const auto enlarged = motionHandles(*timeline);

@@ -33,6 +33,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QStyleHints>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -149,12 +150,28 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName("Drill timeline");
         setMinimumHeight(138);
+
+        step_menu_.setObjectName("stepMenu");
+        edit_action_ = step_menu_.addAction("Edit duration…", this, [this] {
+            if (selected_ && !selected_->positioning) editDuration(*selected_);
+        });
+        step_menu_.addAction("Remove step", this, [this] {
+            if (selected_ && remove_handler_) remove_handler_(selected_->positioning, selected_->index);
+        });
+        hold_timer_.setSingleShot(true);
+        connect(&hold_timer_, &QTimer::timeout, this, [this] {
+            if (!drag_) return;
+            // The release ending the hold must not activate a menu item.
+            step_menu_.installEventFilter(this);
+            showStepMenu(drag_->selection, mapToGlobal(drag_->press_position.toPoint()));
+        });
     }
 
     void setDraft(domain::Drill* draft) {
         draft_ = draft;
+        step_menu_.hide();
         selected_.reset();
-        drag_.reset();
+        cancelDrag();
         updateExtent();
     }
 
@@ -174,7 +191,20 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == &step_menu_) {
+            if (event->type() == QEvent::MouseButtonRelease) return true;
+            if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Hide)
+                step_menu_.removeEventFilter(this);
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
     bool event(QEvent* event) override {
+        if (event->type() == QEvent::TouchCancel || event->type() == QEvent::UngrabMouse ||
+            event->type() == QEvent::WindowDeactivate || event->type() == QEvent::Hide) {
+            cancelDrag();
+        }
         if (event->type() == QEvent::ToolTip && !drag_) {
             auto* help = static_cast<QHelpEvent*>(event);
             if (auto hit = hitAt(help->pos())) {
@@ -322,6 +352,7 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
+        cancelDrag();
         selected_ = hitAt(event->position());
         if (selected_) {
             setFocus();
@@ -336,6 +367,8 @@ protected:
                     .preview_start = start,
                     .preview_duration = duration,
                 };
+                // Qt also delivers single-finger touchscreen input as left-button events.
+                hold_timer_.start(QApplication::styleHints()->mousePressAndHoldInterval());
                 setCursor(drag_->mode == DragMode::Move
                               ? Qt::ClosedHandCursor
                               : Qt::SizeHorCursor);
@@ -348,13 +381,24 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override {
         if (!drag_ || !(event->buttons() & Qt::LeftButton)) {
+            if (drag_) cancelDrag();
             updateCursor(event->position());
             QWidget::mouseMoveEvent(event);
             return;
         }
 
-        const double delta =
-            (event->position().x() - drag_->press_position.x()) / pixelsPerSecond();
+        const QPointF movement = event->position() - drag_->press_position;
+        if (hold_timer_.isActive()) {
+            // Allow finger jitter, but never swallow a drag to the next snap point.
+            const double half_snap = kTimelineSnapSeconds * pixelsPerSecond() / 2;
+            if (movement.manhattanLength() < QApplication::startDragDistance() &&
+                std::abs(movement.x()) < half_snap) {
+                event->accept();
+                return;
+            }
+            hold_timer_.stop();
+        }
+        const double delta = movement.x() / pixelsPerSecond();
         if (drag_->mode == DragMode::Move) {
             drag_->preview_start = snapTime(
                 std::max(0.0, drag_->original_start + delta));
@@ -397,8 +441,13 @@ protected:
         }
 
         const DragState completed = *drag_;
-        drag_.reset();
-        unsetCursor();
+        const bool double_tap = completed.edit_on_release && hold_timer_.isActive();
+        cancelDrag();
+        if (double_tap) {
+            editDuration(completed.selection);
+            event->accept();
+            return;
+        }
         const bool changed =
             std::abs(completed.preview_start - completed.original_start) > 0.001 ||
             std::abs(completed.preview_duration - completed.original_duration) > 0.001;
@@ -413,8 +462,15 @@ protected:
     }
 
     void mouseDoubleClickEvent(QMouseEvent* event) override {
+        // A second touch may still become a drag or hold. Only edit after a short tap.
+        if (event->source() != Qt::MouseEventNotSynthesized ||
+            event->pointingDevice()->type() == QInputDevice::DeviceType::TouchScreen) {
+            mousePressEvent(event);
+            if (drag_) drag_->edit_on_release = !drag_->selection.positioning;
+            return;
+        }
         if (auto hit = hitAt(event->position()); hit && !hit->positioning && event->button() == Qt::LeftButton) {
-            drag_.reset();
+            cancelDrag();
             editDuration(*hit);
             event->accept();
         }
@@ -437,17 +493,9 @@ protected:
     }
 
     void contextMenuEvent(QContextMenuEvent* event) override {
-        const auto hit = hitAt(event->pos());
-        if (!hit || !remove_handler_) return;
-        QMenu menu(this);
-        auto* edit = hit->positioning ? nullptr : menu.addAction("Edit duration…");
-        auto* remove = menu.addAction("Remove step");
-        const auto choice = menu.exec(event->globalPos());
-        if (edit && choice == edit) {
-            editDuration(*hit);
-        } else if (choice == remove) {
-            remove_handler_(hit->positioning, hit->index);
-            selected_.reset();
+        if (auto hit = hitAt(event->pos())) {
+            showStepMenu(*hit, event->globalPos());
+            event->accept();
         }
     }
 
@@ -456,6 +504,23 @@ private:
         bool positioning{};
         std::size_t index{};
     };
+
+    void cancelDrag() {
+        hold_timer_.stop();
+        if (!drag_) return;
+        drag_.reset();
+        unsetCursor();
+        QToolTip::hideText();
+        update();
+    }
+
+    void showStepMenu(Selection hit, const QPoint& global_pos) {
+        cancelDrag();
+        selected_ = hit;
+        edit_action_->setVisible(!hit.positioning);
+        step_menu_.popup(global_pos);
+        update();
+    }
 
     enum class DragMode { Move, ResizeStart, ResizeEnd };
 
@@ -468,6 +533,7 @@ private:
         double preview_start{};
         double preview_duration{};
         bool invalid{};
+        bool edit_on_release{};
     };
 
     static constexpr int labelWidth() { return 108; }
@@ -697,6 +763,9 @@ private:
     EditHandler edit_handler_;
     std::optional<Selection> selected_;
     std::optional<DragState> drag_;
+    QTimer hold_timer_;
+    QMenu step_menu_{this};
+    QAction* edit_action_{};
 };
 
 MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
@@ -750,6 +819,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
             border-color: #315C74; text-align: left; }
         QPushButton[role="positionCard"]:hover { border-color: #4BA3D9; }
         QPushButton[role]:disabled { color: #858C99; background: #1C2028; border-color: #303540; }
+        QMenu#stepMenu::item { padding: 13px 20px; }
+        QMenu#stepMenu::item:selected { background: #343A46; color: #F4D374; }
         QLineEdit, QComboBox, QDoubleSpinBox { background: #11151B; color: #EDF0F4;
             border: 1px solid #3A414E; border-radius: 7px; padding: 9px 11px;
             min-height: 20px; selection-background-color: #6B592D; }
@@ -934,7 +1005,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
 
     auto* timeline_header = new QHBoxLayout;
     auto* timeline_label = sectionLabel("TIMELINE");
-    timeline_label->setToolTip("Drag to move a step. Drag either end to resize. Double-click a motion to edit duration.");
+    timeline_label->setToolTip("Drag to move a step or drag either end to resize. Double-click a motion to edit duration.\n"
+                               "Press and hold or right-click a step for more options.");
     timeline_header->addWidget(timeline_label);
     timeline_summary_ = new QLabel;
     timeline_summary_->setObjectName("subtle");
