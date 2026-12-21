@@ -458,16 +458,28 @@ class BridgeController:
             self._end_motion("succeeded")
             return
         observation = self.robot.arm.get_observation()
-        if all(
-            abs(float(observation[key]) - target[key]) <= self.settings.arm_tolerance
-            for key in target
-        ):
+        missed = []
+        for key, goal in target.items():
+            actual = float(observation[key])
+            error = abs(actual - goal)
+            if error <= self.settings.arm_tolerance:
+                continue
+            missed.append((key, goal, actual, error))
+        if not missed:
             self._end_motion("succeeded")
             return
         if self.motion.clock.elapsed(now) >= (
             self.motion.duration_s + self.settings.arm_settle_timeout_s
         ):
-            self._end_motion("failed", "arm did not reach its saved target")
+            units = "motor degrees" if self.robot.config.arm.use_degrees else "normalized units"
+            details = "; ".join(
+                f"{key} target={goal:.6g} actual={actual:.6g} error={error:.6g}"
+                for key, goal, actual, error in missed
+            )
+            self._end_motion(
+                "failed",
+                f"arm did not reach its saved target ({units}, tolerance={self.settings.arm_tolerance:g}): {details}",
+            )
 
     def _end_motion(self, state: str, error: str | None = None) -> None:
         motion = self.motion

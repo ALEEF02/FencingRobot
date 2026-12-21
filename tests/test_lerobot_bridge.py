@@ -82,6 +82,7 @@ class FakeRobot:
         self.arm = FakeArm()
         self.drive = FakeDrive()
         self.config = types.SimpleNamespace(
+            arm=types.SimpleNamespace(use_degrees=True),
             drive=types.SimpleNamespace(max_speed=500)
         )
         self.is_connected = True
@@ -350,13 +351,43 @@ class BridgeControllerTests(unittest.TestCase):
         self.assertEqual(self.messages[-1]["state"], "succeeded")
         self.assertAlmostEqual(self.messages[-1]["elapsed_s"], 2.25)
 
-    def test_timeout_reports_elapsed_as_a_failure(self):
+    def test_timeout_reports_only_motors_still_outside_tolerance(self):
+        self.request("start_motion", movement_id="cut_3", handedness="right", default_duration_s=2)
+        self.controller.motion.move.sample = lambda source, elapsed: {
+            "shoulder_yaw.pos": 30.0, "elbow_pitch.pos": -10.5, "wrist_pitch.pos": 0.0,
+        }
+        self.robot.arm.observation = {
+            "shoulder_yaw.pos": 0.0, "elbow_pitch.pos": 0.0, "wrist_pitch.pos": 1.0,
+        }
+        self.clock.now = 2.0
+        with self.assertNoLogs("fencing-bridge", "ERROR"):
+            self.controller.tick()
+        self.assertIsNotNone(self.controller.motion)
+        self.robot.arm.observation = {
+            "shoulder_yaw.pos": 27.75, "elbow_pitch.pos": -12.0, "wrist_pitch.pos": 0.1,
+        }
+        self.clock.now = 3.1
+        with self.assertLogs("fencing-bridge", "ERROR") as logs:
+            self.controller.tick()
+        self.assertEqual(self.messages[-1]["state"], "failed")
+        self.assertAlmostEqual(self.messages[-1]["elapsed_s"], 3.1)
+        error = self.messages[-1]["error"]
+        self.assertIn("arm did not reach its saved target (motor degrees, tolerance=0.1)", error)
+        self.assertIn("shoulder_yaw.pos target=30 actual=27.75 error=2.25", error)
+        self.assertIn("elbow_pitch.pos target=-10.5 actual=-12 error=1.5", error)
+        self.assertNotIn("wrist_pitch", error)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(error, logs.output[0])
+
+    def test_timeout_uses_normalized_units_when_degrees_disabled(self):
+        self.robot.config.arm.use_degrees = False
         self.request("start_motion", movement_id="cut_3", handedness="right", default_duration_s=2)
         self.robot.arm.get_observation = lambda: {"joint.pos": 0.0}
         self.clock.now = 3.1
-        self.controller.tick()
-        self.assertEqual(self.messages[-1]["state"], "failed")
-        self.assertAlmostEqual(self.messages[-1]["elapsed_s"], 3.1)
+        with self.assertLogs("fencing-bridge", "ERROR"):
+            self.controller.tick()
+        self.assertIn("normalized units", self.messages[-1]["error"])
+        self.assertIn("joint.pos target=20 actual=0 error=20", self.messages[-1]["error"])
 
     def test_cancel_and_cleanup_stop_hardware(self):
         self.request("start_positioning", speed_mps=-0.1, duration_s=2.0)

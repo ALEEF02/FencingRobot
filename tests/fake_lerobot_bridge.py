@@ -107,7 +107,9 @@ def main():
             emit({"type": "state", "channel": "motion", "state": "running", "request_id": request_id})
             if args.mode == "fail-motion":
                 emit({"type": "state", "channel": "motion", "state": "failed",
-                      "request_id": request_id, "error": "arm did not reach its saved target"})
+                      "request_id": request_id,
+                      "error": "arm did not reach its saved target (motor degrees, tolerance=2): "
+                               "shoulder_yaw.pos target=30 actual=27.75 error=2.25"})
                 continue
             if args.mode != "no-heartbeat":
                 if args.mode == "legacy":

@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
         } else {
             CHECK(status.last_error.find("Motion step 1 (cut_3") != std::string::npos);
             CHECK(status.last_error.find("arm did not reach its saved target") != std::string::npos);
+            CHECK(status.last_error.find("shoulder_yaw.pos target=30 actual=27.75") != std::string::npos);
             CHECK(core.resetDrill());
             for (int i = 0; i < 100 && core.drillState() == domain::DrillState::Resetting; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -212,6 +213,7 @@ int main(int argc, char** argv) {
             }
             CHECK(core.drillState() == domain::DrillState::Failed);
             CHECK(core.checkRobotStatus().last_error.find("En Garde failed") != std::string::npos);
+            CHECK(core.checkRobotStatus().last_error.find("shoulder_yaw.pos target=30 actual=27.75") != std::string::npos);
             CHECK(adapter.pollManualFeedback().state == domain::ExecutionState::Idle);
         }
     }
