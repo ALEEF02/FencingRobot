@@ -8,17 +8,24 @@
 #include "ui/MainWindow.hpp"
 
 #include <QApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLabel>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSlider>
 #include <chrono>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -32,7 +39,7 @@ std::vector<QPointF> motionHandles(QWidget& timeline) {
     std::vector<QPointF> handles;
     int left = -1;
     for (int x = 0; x < timeline.width(); ++x) {
-        const QPointF point(x, 90);
+        const QPointF point(x, timeline.height() / 3);
         QMouseEvent hover(QEvent::MouseMove, point, timeline.mapToGlobal(point),
                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(&timeline, &hover);
@@ -86,8 +93,10 @@ int main(int argc, char** argv) {
     application::FencingRobotApplication app(motion, calibration, data, power, health, safe, [&] { return host_time; });
     ui::MainWindow window(app, app, app, app, "simulation");
     window.setRemoteStatus("http://127.0.0.1:8080");
+    window.resize(1024, 600);
     window.show();
     qt.processEvents();
+    CHECK(window.size() == QSize(1024, 600));
 
     const auto buttons = window.findChildren<QPushButton*>();
     const auto button = [&](const QString& label) -> QPushButton* {
@@ -105,19 +114,86 @@ int main(int argc, char** argv) {
     for (auto* widget : window.findChildren<QWidget*>())
         if (widget->accessibleName() == "Drill timeline") timeline = widget;
     CHECK(timeline && button("New") && button("Timing fixture") && button("Forward") && button("Save drill"));
+    auto* zoom = window.findChild<QSlider*>();
+    CHECK(zoom && zoom->accessibleName() == "Timeline zoom");
+    auto* viewport = timeline->parentWidget();
+    auto* scroll = qobject_cast<QScrollArea*>(viewport->parentWidget());
+    CHECK(scroll && scroll->widget() == timeline);
+    const auto fits = [&](const QWidget* widget) {
+        return widget && widget->isVisible() &&
+               window.rect().contains(QRect(widget->mapTo(&window, QPoint()), widget->size()));
+    };
+    const auto composer_fits = [&] {
+        return fits(viewport) && timeline->height() == viewport->height() &&
+               fits(zoom) && fits(start_button) && fits(button("Reset")) &&
+               fits(button("Cancel")) && fits(button("EMERGENCY STOP")) &&
+               fits(button("Backward")) && fits(button("Save drill"));
+    };
+    CHECK(composer_fits());
+    for (const auto& [page, action] : {std::pair{"REPOSITION", "Rotate base"},
+                                       std::pair{"MONITOR", "Refresh status"},
+                                       std::pair{"CONFIGURE", "Simulate calibration"}}) {
+        CHECK(button(page));
+        button(page)->click();
+        qt.processEvents();
+        CHECK(window.size() == QSize(1024, 600) && fits(button(action)) && fits(button("EMERGENCY STOP")));
+    }
+    button("DRILLS")->click();
+    qt.processEvents();
+    const int compact_height = timeline->height();
+    window.resize(1440, 900);
+    qt.processEvents();
+    CHECK(composer_fits() && timeline->height() > compact_height);
+    window.resize(1024, 530);
+    zoom->setValue(zoom->minimum());
+    qt.processEvents();
+    CHECK(window.size() == QSize(1024, 530) && composer_fits());
+    CHECK(timeline->width() == viewport->width());
+    window.resize(1024, 600);
+    zoom->setValue(100);
+    qt.processEvents();
+    const int normal_width = timeline->width();
+    auto* horizontal = scroll->horizontalScrollBar();
+    horizontal->setValue(200);
+    zoom->setValue(200);
+    qt.processEvents();
+    CHECK(horizontal->value() == 400 && timeline->width() > normal_width);
+    CHECK(composer_fits() && start_button->text() == "Start selected drill");
+    horizontal->setValue(0);
+    zoom->setValue(120);
+    qt.processEvents();
     for (const auto& movement : app.listMovements()) {
         const auto* card = button(QString::fromStdString(movement.display_name));
-        CHECK(card && card->text().contains(QString("Min %1").arg(movement.minimum_duration_seconds)));
-        CHECK(card->text().contains(QString("Default %1").arg(movement.duration_seconds)));
-        CHECK(card->text().contains(QString("Max %1").arg(movement.maximum_duration_seconds)));
+        CHECK(fits(card) && card->text().section('\n', 1) == QString("%1 / %2 / %3")
+            .arg(movement.minimum_duration_seconds).arg(movement.duration_seconds)
+            .arg(movement.maximum_duration_seconds));
+        CHECK(card->accessibleDescription().contains(QString("Min %1").arg(movement.minimum_duration_seconds)));
+        CHECK(card->accessibleDescription().contains(QString("Default %1").arg(movement.duration_seconds)));
+        CHECK(card->accessibleDescription().contains(QString("Max %1").arg(movement.maximum_duration_seconds)));
     }
     button("New")->click();
     button("Timing fixture")->click();
     button("Forward")->click();
     auto handles = motionHandles(*timeline);
     CHECK(handles.size() == 2);
+    zoom->setValue(zoom->maximum());
+    qt.processEvents();
+    const auto enlarged = motionHandles(*timeline);
+    CHECK(enlarged.size() == 2 && enlarged[1].x() > handles[1].x());
+    zoom->setValue(120);
+    qt.processEvents();
+    CHECK(motionHandles(*timeline) == handles);
     drag(*timeline, handles[1], handles[0]); // clamp right edge to the minimum
-    button("Timing fixture")->click();
+    // The midpoint of the original 1.5 s block is now the first free time (0.75 s).
+    const auto drop_point = (handles[0] + handles[1]) / 2.0;
+    QMimeData payload;
+    payload.setData("application/x-fencing-timeline-step", "motion|timing_fixture");
+    QDragEnterEvent enter(drop_point.toPoint(), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(timeline, &enter);
+    CHECK(enter.isAccepted());
+    QDropEvent drop(drop_point, Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(timeline, &drop);
+    CHECK(drop.isAccepted());
     // Numeric editing keeps its start fixed. The first block remains at its own duration.
     QTimer::singleShot(0, [] {
         if (auto* editor = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
@@ -129,6 +205,7 @@ int main(int argc, char** argv) {
     CHECK(handles.size() == 4);
     const auto second_center = (handles[2] + handles[3]) / 2.0;
     const auto pixels_per_second = (handles[2].x() - handles[0].x()) / 0.75;
+    CHECK(std::abs(pixels_per_second - 300.0) < 1.0); // 120% of 250 px/s
     QMouseEvent open(QEvent::MouseButtonDblClick, second_center, timeline->mapToGlobal(second_center),
                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(timeline, &open);

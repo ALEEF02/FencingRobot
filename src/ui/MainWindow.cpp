@@ -13,6 +13,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QInputDialog>
 #include <QToolTip>
@@ -22,10 +23,13 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSlider>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
@@ -44,6 +48,7 @@ namespace {
 
 constexpr auto kTimelineMimeType = "application/x-fencing-timeline-step";
 constexpr double kTimelineSnapSeconds = 0.05;
+constexpr double kTimelinePixelsPerSecond = 250.0;
 constexpr double kDefaultPositioningDurationSeconds = 2.0;
 constexpr double kMinimumPositioningDurationSeconds = 0.5;
 
@@ -54,7 +59,8 @@ public:
     PaletteButton(QString text, PayloadProvider payload, QWidget* parent = nullptr)
         : QPushButton(std::move(text), parent), payload_(std::move(payload)) {
         setCursor(Qt::OpenHandCursor);
-        setMinimumHeight(48);
+        setMinimumHeight(44);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
 
 protected:
@@ -128,31 +134,55 @@ public:
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName("Drill timeline");
-        setMinimumHeight(totalHeight());
+        setMinimumHeight(138);
     }
 
     void setDraft(domain::Drill* draft) {
         draft_ = draft;
         selected_.reset();
         drag_.reset();
-        const int timeline_width =
-            labelWidth() + static_cast<int>(std::ceil(horizonSeconds() * pixelsPerSecond()));
-        setMinimumSize(timeline_width, totalHeight());
-        resize(timeline_width, totalHeight());
-        update();
+        updateExtent();
     }
+
+    void setZoomPercent(int percent) {
+        pixels_per_second_ = kTimelinePixelsPerSecond * percent / 100.0;
+        updateExtent();
+    }
+
+    double pixelsPerSecond() const { return pixels_per_second_; }
 
     void setDropHandler(DropHandler handler) { drop_handler_ = std::move(handler); }
     void setRemoveHandler(RemoveHandler handler) { remove_handler_ = std::move(handler); }
     void setEditHandler(EditHandler handler) { edit_handler_ = std::move(handler); }
 
     QSize sizeHint() const override {
-        return {labelWidth() + static_cast<int>(horizonSeconds() * pixelsPerSecond()),
-                totalHeight()};
+        return {minimumWidth(), 240};
     }
 
 protected:
-    void paintEvent(QPaintEvent*) override {
+    bool event(QEvent* event) override {
+        if (event->type() == QEvent::ToolTip && !drag_) {
+            auto* help = static_cast<QHelpEvent*>(event);
+            if (auto hit = hitAt(help->pos())) {
+                const auto [start, duration] = timingFor(*hit);
+                QString title;
+                if (hit->positioning) {
+                    const double speed = draft_->positioning_steps[hit->index].speed_mps;
+                    title = QString("%1 · %2 m/s").arg(speed >= 0 ? "Forward" : "Backward")
+                                                 .arg(std::abs(speed));
+                } else {
+                    title = movementLabel(draft_->motion_steps[hit->index].movement_id);
+                }
+                QToolTip::showText(help->globalPos(),
+                    QString("%1\nStart %2 s · Duration %3 s").arg(title).arg(start).arg(duration),
+                    this, blockRect(hit->positioning, start, duration).toAlignedRect());
+                return true;
+            }
+        }
+        return QWidget::event(event);
+    }
+
+    void paintEvent(QPaintEvent* event) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.fillRect(rect(), QColor("#11141A"));
@@ -165,12 +195,12 @@ protected:
         painter.fillRect(ruler, QColor("#161A21"));
         painter.fillRect(motion_lane, QColor("#141820"));
         painter.fillRect(positioning_lane, QColor("#101820"));
-        painter.fillRect(QRect(0, 0, labelWidth(), totalHeight()), QColor("#191D25"));
+        painter.fillRect(QRect(0, 0, labelWidth(), height()), QColor("#191D25"));
 
         QPen divider(QColor("#343A46"));
         divider.setWidth(1);
         painter.setPen(divider);
-        painter.drawLine(labelWidth(), 0, labelWidth(), totalHeight());
+        painter.drawLine(labelWidth(), 0, labelWidth(), height());
         painter.drawLine(0, rulerHeight(), width(), rulerHeight());
         painter.drawLine(0, rulerHeight() + laneHeight(), width(), rulerHeight() + laneHeight());
 
@@ -178,16 +208,19 @@ protected:
         tick_font.setPixelSize(11);
         painter.setFont(tick_font);
 
-        const int seconds = static_cast<int>(std::ceil(horizonSeconds())) * 10;
-        for (int second = 0; second <= seconds; ++second) {
-            const int x = labelWidth() + static_cast<int>(second * pixelsPerSecond() * 0.1);
-            const bool major = second % 10 == 0;
+        // Include the preceding second in case its label extends into the viewport.
+        const double tick_width = pixelsPerSecond() / 10.0;
+        const int first = std::max(0, qFloor((event->rect().left() - labelWidth()) / tick_width) - 10);
+        const int last = qCeil((event->rect().right() - labelWidth()) / tick_width);
+        for (int tick = first; tick <= last; ++tick) {
+            const int x = labelWidth() + qRound(tick * tick_width);
+            const bool major = tick % 10 == 0;
             painter.setPen(QColor(major ? "#454C5B" : "#292F39"));
-            painter.drawLine(x, major ? 13 : 26, x, totalHeight());
+            painter.drawLine(x, major ? 8 : rulerHeight() - 7, x, height());
             if (major) {
                 painter.setPen(QColor("#AEB6C5"));
-                painter.drawText(QRect(x + 7, 8, 52, 22), Qt::AlignLeft | Qt::AlignVCenter,
-                                 QString::number(second * 0.1) + "s");
+                painter.drawText(QRect(x + 7, 0, 80, rulerHeight()), Qt::AlignLeft | Qt::AlignVCenter,
+                                 QString::number(tick / 10) + "s");
             }
         }
 
@@ -196,18 +229,19 @@ protected:
         lane_font.setBold(true);
         painter.setFont(lane_font);
         painter.setPen(QColor("#F1F3F7"));
-        painter.drawText(QRect(18, rulerHeight(), labelWidth() - 30, laneHeight()),
+        painter.drawText(QRect(10, rulerHeight(), labelWidth() - 14, laneHeight()),
                          Qt::AlignVCenter | Qt::AlignLeft, "MOTION");
-        painter.drawText(QRect(18, rulerHeight() + laneHeight(), labelWidth() - 30, laneHeight()),
+        painter.drawText(QRect(10, rulerHeight() + laneHeight(), labelWidth() - 14, laneHeight()),
                          Qt::AlignVCenter | Qt::AlignLeft, "POSITIONING");
 
         if (!draft_) return;
 
+        const QRect visible = visibleRegion().boundingRect();
         if (draft_->motion_steps.empty()) {
-            drawEmptyHint(painter, motion_lane, "Drag blade motions here");
+            drawEmptyHint(painter, motion_lane.intersected(visible), "Drag blade motions here");
         }
         if (draft_->positioning_steps.empty()) {
-            drawEmptyHint(painter, positioning_lane, "Drag forward or backward positioning here");
+            drawEmptyHint(painter, positioning_lane.intersected(visible), "Drag forward or backward positioning here");
         }
 
         for (std::size_t index = 0; index < draft_->motion_steps.size(); ++index) {
@@ -215,9 +249,10 @@ protected:
             const double duration = previewDuration(false, index, step.duration_seconds);
             const double start = previewStart(false, index, step.start_time_seconds);
             const QRectF block = blockRect(false, start, duration);
+            if (!block.intersects(visible)) continue;
             const bool selected = selected_ && !selected_->positioning &&
                                   selected_->index == index;
-            drawBlock(painter, block, movementLabel(step.movement_id),
+            drawBlock(painter, block, visible, movementLabel(step.movement_id),
                       QString("%1 s").arg(duration, 0, 'g', 6), false, selected);
         }
 
@@ -226,13 +261,14 @@ protected:
             const double start = previewStart(true, index, step.start_time_seconds);
             const double duration = previewDuration(true, index, step.duration_seconds);
             const QRectF block = blockRect(true, start, duration);
+            if (!block.intersects(visible)) continue;
             const bool selected = selected_ && selected_->positioning &&
                                   selected_->index == index;
             const QString direction = step.speed_mps >= 0.0 ? "Forward" : "Backward";
             const double distance =
                 std::round((std::abs(step.speed_mps * duration) + 1e-9) * 10.0) /
                 10.0;
-            drawBlock(painter, block, direction,
+            drawBlock(painter, block, visible, direction,
                       QString("%1 m/s · %2 m")
                           .arg(std::abs(step.speed_mps), 0, 'f', 2)
                           .arg(distance, 0, 'f', 1),
@@ -255,8 +291,7 @@ protected:
 
         const double raw_time =
             std::max(0.0, (event->position().x() - labelWidth()) / pixelsPerSecond());
-        const double start_time =
-            std::round(raw_time / kTimelineSnapSeconds) * kTimelineSnapSeconds;
+        const double start_time = snapTime(raw_time);
 
         bool accepted = false;
         if (parts[0] == "motion" && parts.size() == 2) {
@@ -421,12 +456,16 @@ private:
         bool invalid{};
     };
 
-    static constexpr int labelWidth() { return 126; }
-    static constexpr int rulerHeight() { return 44; }
-    static constexpr int laneHeight() { return 110; }
-    static constexpr int totalHeight() { return rulerHeight() + laneHeight() * 2; }
-    static constexpr double pixelsPerSecond() { return 500.0; }
+    static constexpr int labelWidth() { return 108; }
+    static constexpr int rulerHeight() { return 30; }
+    int laneHeight() const { return (height() - rulerHeight()) / 2; }
     static constexpr double resizeHandleWidth() { return 12.0; }
+
+    void updateExtent() {
+        setMinimumWidth(labelWidth() + qCeil(horizonSeconds() * pixelsPerSecond()));
+        updateGeometry();
+        update();
+    }
 
     static double snapTime(double seconds) {
         return std::round(seconds / kTimelineSnapSeconds) * kTimelineSnapSeconds;
@@ -449,9 +488,10 @@ private:
 
     QRectF blockRect(bool positioning, double start, double duration) const {
         const double x = labelWidth() + start * pixelsPerSecond() + 2.0;
-        const double y = rulerHeight() + (positioning ? laneHeight() : 0) + 20.0;
-        const double block_width = std::max(24.0, duration * pixelsPerSecond() - 4.0);
-        return {x, y, block_width, laneHeight() - 40.0};
+        const double block_height = std::min(84.0, laneHeight() * 0.8);
+        const double y = rulerHeight() + (positioning ? laneHeight() : 0)
+                         + (laneHeight() - block_height) / 2;
+        return {x, y, std::max(1.0, duration * pixelsPerSecond() - 4.0), block_height};
     }
 
     std::pair<double, double> timingFor(const Selection& selection) const {
@@ -573,10 +613,10 @@ private:
         font.setPixelSize(13);
         painter.setFont(font);
         painter.setPen(QColor("#6F7888"));
-        painter.drawText(lane.adjusted(24, 0, -24, 0), Qt::AlignCenter, text);
+        painter.drawText(lane.adjusted(24, 0, -24, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
     }
 
-    void drawBlock(QPainter& painter, const QRectF& rect, const QString& title,
+    void drawBlock(QPainter& painter, const QRectF& rect, const QRectF& visible, const QString& title,
                    const QString& detail, bool positioning, bool selected) const {
         const QColor fill(positioning ? "#173447" : "#343027");
         const QColor border(positioning ? "#4BA3D9" : "#D8B45B");
@@ -587,36 +627,55 @@ private:
         painter.setPen(pen);
         painter.drawRoundedRect(rect, 8, 8);
 
-        {
+        if (rect.width() >= 48) {
             QPen handle_pen(border);
             handle_pen.setWidth(2);
             painter.setPen(handle_pen);
-            const double top = rect.top() + 18.0;
-            const double bottom = rect.bottom() - 18.0;
-            painter.drawLine(QPointF(rect.left() + 7.0, top),
-                             QPointF(rect.left() + 7.0, bottom));
-            painter.drawLine(QPointF(rect.right() - 7.0, top),
-                             QPointF(rect.right() - 7.0, bottom));
+            const double top = rect.top() + rect.height() * 0.25;
+            const double bottom = rect.bottom() - rect.height() * 0.25;
+            painter.drawLine(QPointF(rect.left() + 5.0, top),
+                             QPointF(rect.left() + 5.0, bottom));
+            painter.drawLine(QPointF(rect.right() - 5.0, top),
+                             QPointF(rect.right() - 5.0, bottom));
         }
 
+        // Keep labels in view even when a zoomed step spans several screens.
+        const QRectF shown = rect.intersected(visible);
+        const bool narrow = shown.width() < 48;
         QFont title_font("IBM Plex Sans");
-        title_font.setPixelSize(14);
+        title_font.setPixelSize(narrow ? 11 : 14);
         title_font.setBold(true);
         painter.setFont(title_font);
         painter.setPen(QColor("#F4F6F9"));
-        const double horizontal_inset = positioning ? 17.0 : 13.0;
-        painter.drawText(rect.adjusted(horizontal_inset, 10, -horizontal_inset, -28),
-                         Qt::AlignLeft | Qt::AlignTop, title);
+        const QRectF content = narrow ? shown : shown.adjusted(10, 0, -10, 0);
+        const int available = qFloor(content.width());
+        if (available <= 0) return;
+        QString label = title;
+        if (painter.fontMetrics().horizontalAdvance(label) > available) {
+            label.clear();
+            for (const auto& word : title.split(' ', Qt::SkipEmptyParts))
+                label += word.front().toUpper();
+        }
+        if (narrow) {
+            painter.drawText(content, Qt::AlignCenter, label);
+            return;
+        }
+        const double middle = content.center().y();
+        painter.drawText(QRectF(content.left(), middle - 19, available, 20), Qt::AlignCenter,
+                         painter.fontMetrics().elidedText(label, Qt::ElideRight, available));
 
         QFont detail_font("JetBrains Mono");
-        detail_font.setPixelSize(10);
+        detail_font.setPixelSize(11);
         painter.setFont(detail_font);
         painter.setPen(QColor(positioning ? "#A9D5EE" : "#E5D19B"));
-        painter.drawText(rect.adjusted(horizontal_inset, 36, -horizontal_inset, -8),
-                         Qt::AlignLeft | Qt::AlignBottom, detail);
+        const QString sublabel = positioning && painter.fontMetrics().horizontalAdvance(detail) > available
+                                   ? detail.section(" · ", 0, 0) : detail;
+        painter.drawText(QRectF(content.left(), middle + 1, available, 18), Qt::AlignCenter,
+                         painter.fontMetrics().elidedText(sublabel, Qt::ElideRight, available));
     }
 
     ports::driving::ForManagingDrills& drills_;
+    double pixels_per_second_{kTimelinePixelsPerSecond};
     domain::Drill* draft_{};
     MovementLookup movement_lookup_;
     DropHandler drop_handler_;
@@ -635,8 +694,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
       configuring_(configuring), monitoring_(monitoring),
       movements_(drills.listMovements()) {
     setWindowTitle(QString("Fencing Robot — %1 backend").arg(backend_label));
-    setMinimumSize(980, 680);
-    resize(1280, 820);
+    resize(1024, 600);
 
     setStyleSheet(R"(
         QMainWindow, QWidget { background: #101217; color: #E8EBF0;
@@ -652,7 +710,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
             border-left-color: #F0C85A; }
         QFrame[role="panel"] { background: #171B22; border: 1px solid #303642;
             border-radius: 10px; }
-        QLabel[role="sectionLabel"] { color: #8F99AA; font-family: "JetBrains Mono";
+        QLabel[role="sectionLabel"] { color: #A6B0C1; background: transparent; font-family: "JetBrains Mono";
             font-size: 11px; font-weight: 700; letter-spacing: 1px; }
         QLabel#pageTitle { color: #F6F7F9; font-size: 25px; font-weight: 750; }
         QLabel#subtle { color: #8E97A6; }
@@ -669,9 +727,9 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QPushButton[role="primary"]:hover { background: #F6D778; }
         QPushButton[role="danger"] { background: #3A2024; color: #F2B5BC;
             border-color: #704149; font-size: 12px; padding-left: 8px; padding-right: 8px; }
-        QPushButton[role="motionCard"] { min-width: 128px; min-height: 42px;
+        QPushButton[role="motionCard"] {
             background: #26241F; color: #F3E7C4; border-color: #5F5335;
-            text-align: left; padding: 4px 8px; }
+            text-align: left; padding: 3px 8px; font-size: 13px; }
         QPushButton[role="motionCard"]:hover { border-color: #D8B45B; background: #302C22; }
         QPushButton[role="positionCard"] { background: #162B39; color: #C9E8F8;
             border-color: #315C74; text-align: left; }
@@ -683,6 +741,11 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QComboBox QAbstractItemView { background: #1B1F27; color: #E8EBF0;
             selection-background-color: #343A46; border: 1px solid #444C59; }
         QScrollArea { border: 0; background: transparent; }
+        QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: #3A424F; }
+        QSlider::sub-page:horizontal { background: #D8B45B; border-radius: 3px; }
+        QSlider::handle:horizontal { background: #F0C85A; width: 20px;
+            border-radius: 10px; margin: -7px 0; }
+        QSlider::handle:horizontal:focus { background: #F6D778; border: 1px solid white; }
         QScrollBar:horizontal { background: #14181E; height: 12px; }
         QScrollBar::handle:horizontal { background: #46505E; border-radius: 5px; min-width: 42px; }
         QScrollBar:vertical { background: #14181E; width: 12px; }
@@ -739,8 +802,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     // Drill editor page -----------------------------------------------------
     auto* drill_page = new QWidget;
     auto* drill_layout = new QVBoxLayout(drill_page);
-    drill_layout->setContentsMargins(24, 16, 24, 16);
-    drill_layout->setSpacing(10);
+    drill_layout->setContentsMargins(14, 6, 14, 6);
+    drill_layout->setSpacing(5);
 
     auto* title_row = new QHBoxLayout;
     auto* title_stack = new QVBoxLayout;
@@ -759,13 +822,14 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     drill_name_->setPlaceholderText("Drill name");
     drill_name_->setAccessibleName("Drill name");
     saved_drills_ = new QComboBox;
-    saved_drills_->setMinimumWidth(220);
+    saved_drills_->setMinimumWidth(150);
+    saved_drills_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     saved_drills_->setAccessibleName("Saved drills");
     auto* load_button = actionButton("Load");
     auto* new_button = actionButton("New");
     auto* save_button = actionButton("Save drill", "primary");
     document_bar->addWidget(drill_name_, 1);
-    document_bar->addWidget(saved_drills_);
+    document_bar->addWidget(saved_drills_, 1);
     document_bar->addWidget(load_button);
     document_bar->addWidget(new_button);
     document_bar->addWidget(save_button);
@@ -775,13 +839,14 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     palette->setProperty("role", "panel");
     palette->setMaximumHeight(250);
     auto* palette_layout = new QHBoxLayout(palette);
-    palette_layout->setContentsMargins(16, 14, 16, 14);
-    palette_layout->setSpacing(18);
+    palette_layout->setContentsMargins(10, 8, 10, 8);
+    palette_layout->setSpacing(14);
 
     auto* motion_library = new QVBoxLayout;
-    motion_library->addWidget(sectionLabel("BLADE MOTIONS · CLICK OR DRAG"));
+    motion_library->setSpacing(6);
+    motion_library->addWidget(sectionLabel("BLADE MOTIONS  ·  MIN / DEFAULT / MAX (s)"));
     auto* motion_grid = new QGridLayout;
-    motion_grid->setSpacing(8);
+    motion_grid->setSpacing(5);
     int movement_index = 0;
     for (const auto& movement : movements_) {
         const QString id = QString::fromStdString(movement.id);
@@ -790,27 +855,32 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
                                   .arg(movement.minimum_duration_seconds)
                                   .arg(movement.duration_seconds)
                                   .arg(movement.maximum_duration_seconds);
-        auto* card = new PaletteButton(name + "\n" + range, [id] { return "motion|" + id; });
+        const QString values = QString("%1 / %2 / %3")
+                                   .arg(movement.minimum_duration_seconds)
+                                   .arg(movement.duration_seconds)
+                                   .arg(movement.maximum_duration_seconds);
+        auto* card = new PaletteButton(name + "\n" + values, [id] { return "motion|" + id; });
         card->setProperty("role", "motionCard");
-        card->setToolTip(name + "\n" + range);
+        card->setToolTip(name + "\n" + range + "\nClick to append or drag onto the timeline");
+        card->setAccessibleName(name);
         card->setAccessibleDescription(range);
         connect(card, &QPushButton::clicked, this,
                 [this, id] { addMotionStep(id, nextMotionStart()); });
         motion_grid->addWidget(card, movement_index / 3, movement_index % 3);
         ++movement_index;
     }
-    motion_library->addLayout(motion_grid);
-    motion_library->addStretch();
-    palette_layout->addLayout(motion_library, 3);
+    motion_library->addLayout(motion_grid, 1);
+    palette_layout->addLayout(motion_library, 2);
 
     auto* positioning_library = new QVBoxLayout;
+    positioning_library->setSpacing(6);
     positioning_library->addWidget(sectionLabel("POSITIONING · CLICK OR DRAG"));
     const auto add_position_card = [this, positioning_library](const QString& name,
                                                                double direction) {
         auto* frame = new QFrame;
         frame->setProperty("role", "panel");
         auto* layout = new QGridLayout(frame);
-        layout->setContentsMargins(11, 10, 11, 10);
+        layout->setContentsMargins(7, 6, 7, 6);
         auto* speed = new QDoubleSpinBox;
         speed->setRange(0.01, 0.50);
         speed->setValue(0.15);
@@ -835,20 +905,34 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
                 });
         layout->addWidget(drag_button, 0, 0);
         layout->addWidget(speed, 0, 1);
-        positioning_library->addWidget(frame);
+        positioning_library->addWidget(frame, 1);
     };
     add_position_card("Forward", 1.0);
     add_position_card("Backward", -1.0);
-    palette_layout->addLayout(positioning_library, 2);
-    drill_layout->addWidget(palette);
+    palette_layout->addLayout(positioning_library, 1);
+    drill_layout->addWidget(palette, 4);
 
     auto* timeline_header = new QHBoxLayout;
-    timeline_header->addWidget(
-        sectionLabel("DRILL TIMELINE · DRAG TO MOVE · POSITIONING ENDS RESIZE"));
-    timeline_header->addStretch();
+    auto* timeline_label = sectionLabel("TIMELINE");
+    timeline_label->setToolTip("Drag to move a step. Drag either end to resize. Double-click a motion to edit duration.");
+    timeline_header->addWidget(timeline_label);
     timeline_summary_ = new QLabel;
     timeline_summary_->setObjectName("subtle");
-    timeline_header->addWidget(timeline_summary_);
+    timeline_summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    timeline_header->addWidget(timeline_summary_, 1);
+    auto* zoom = new QSlider(Qt::Horizontal);
+    zoom->setAccessibleName("Timeline zoom");
+    zoom->setRange(40, 300);
+    zoom->setSingleStep(5);
+    zoom->setPageStep(20);
+    zoom->setValue(100);
+    zoom->setMinimumHeight(32);
+    zoom->setMinimumWidth(160);
+    auto* zoom_value = new QLabel("100%");
+    zoom_value->setMinimumWidth(zoom_value->fontMetrics().horizontalAdvance("300%"));
+    timeline_header->addWidget(sectionLabel("ZOOM"));
+    timeline_header->addWidget(zoom);
+    timeline_header->addWidget(zoom_value);
     drill_layout->addLayout(timeline_header);
 
     timeline_ = new DrillTimelineWidget(drills_,
@@ -869,11 +953,21 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         });
     auto* timeline_scroll = new QScrollArea;
     timeline_scroll->setWidget(timeline_);
-    timeline_scroll->setWidgetResizable(false);
+    timeline_scroll->setWidgetResizable(true);
     timeline_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     timeline_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    timeline_scroll->setMinimumHeight(286);
-    drill_layout->addWidget(timeline_scroll, 1);
+    auto* scroll_bar = timeline_scroll->horizontalScrollBar();
+    // Recenter text on the visible portion of long steps after scrolling.
+    connect(scroll_bar, &QScrollBar::valueChanged, timeline_, qOverload<>(&QWidget::update));
+    timeline_scroll->setMinimumHeight(timeline_->minimumHeight() + scroll_bar->sizeHint().height());
+    drill_layout->addWidget(timeline_scroll, 5);
+    connect(zoom, &QSlider::valueChanged, this, [this, zoom_value, scroll_bar](int percent) {
+        // Keep the same time aligned with the lane labels when already scrolled.
+        const double offset_seconds = scroll_bar->value() / timeline_->pixelsPerSecond();
+        timeline_->setZoomPercent(percent);
+        scroll_bar->setValue(qRound(offset_seconds * timeline_->pixelsPerSecond()));
+        zoom_value->setText(QString("%1%").arg(percent));
+    });
 
     auto* run_bar = new QHBoxLayout;
     start_button_ = actionButton("Start selected drill", "primary");
@@ -900,6 +994,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     auto* reposition_help = new QLabel(
         "Adjust distance between drills. Positive values move forward, negative values move backward.");
     reposition_help->setObjectName("subtle");
+    reposition_help->setWordWrap(true);
     reposition_layout->addWidget(reposition_help);
     auto* reposition_panel = new QFrame;
     reposition_panel->setProperty("role", "panel");
@@ -1202,15 +1297,16 @@ void MainWindow::refreshEditor() {
     for (std::size_t i = 0; i < draft_.motion_steps.size(); ++i) {
         const auto error = drills_.validateStep(draft_, draft_.motion_steps[i], i);
         if (!error.empty()) {
-            issue = QString("  ·  Review motion %1 — %2").arg(i + 1).arg(QString::fromStdString(error));
+            issue = QString("Review motion %1 — %2").arg(i + 1).arg(QString::fromStdString(error));
             break;
         }
     }
-    timeline_summary_->setText(
-        QString("%1 motions  ·  %2 positionings  ·  %3s total")
-            .arg(draft_.motion_steps.size())
-            .arg(draft_.positioning_steps.size())
-            .arg(duration, 0, 'g', 6) + issue);
+    const QString summary = QString("%1 motions  ·  %2 positionings  ·  %3s total")
+                                .arg(draft_.motion_steps.size())
+                                .arg(draft_.positioning_steps.size())
+                                .arg(duration, 0, 'g', 6);
+    timeline_summary_->setText(issue.isEmpty() ? summary : issue);
+    timeline_summary_->setToolTip(issue.isEmpty() ? summary : issue + "\n" + summary);
 }
 
 void MainWindow::refreshSavedDrills() {

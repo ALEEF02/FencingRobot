@@ -39,6 +39,8 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 
 ### Try the simulated UI
 
+The composer fits a 1024×600 display. Use **Zoom** above the timeline to change the time scale of both lanes from 40% to 300%. Zoom leaves drill timings and the 0.05-second drag grid unchanged. Hover over a narrow block to see its full name, start time, and duration.
+
 1. Open **Configuration**, choose Left or Right, click **Apply handedness**.
 2. Click **Simulate calibration** (a fake calibration; there is no hardware).
 3. Open **Drills**, select a saved drill and click **Start**.
