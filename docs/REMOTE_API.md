@@ -26,6 +26,8 @@ Read status with GET. Send POST commands with `Content-Type: application/json`, 
 
 Select a saved drill on board and save any edits before remote Start. The remote supplies no drill ID. Start requires an idle robot and passes through the onboard readiness checks. A missing selection, unsaved edits, an active drill (including `Starting` or `Paused`), manual movement, reset, or an emergency-stop latch blocks Start. The run number advances when playback begins.
 
+While the onboard shutdown confirmation is open, Start, Resume, Reset and manual movement requests return HTTP 409. Status, Pause and emergency stop remain available. Opening the dialog leaves existing motion in progress. Choosing **Return** restores normal command handling.
+
 Reset replaces Restart. It cancels pending and active steps, moves the arm to the configured En Garde pose, then returns the base to the most recent run's starting position. Reset also works after completion or cancellation. A manual adjustment after a run invalidates its base return. With no valid origin, Reset only restores En Garde. A new run captures a fresh origin. The origin lasts for this application session.
 
 Poll status after a reset. `Resetting` covers both recovery phases, `Idle` means success, and `Failed` includes the reason in `last_error`. Onboard Cancel can interrupt recovery. A reset never starts playback or clears an emergency stop. Send a separate Start to run the selection again. The previous `/api/v1/drill/restart` route returns 404.

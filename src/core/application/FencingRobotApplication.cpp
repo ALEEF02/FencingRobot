@@ -188,6 +188,7 @@ bool FencingRobotApplication::checkReadiness(std::size_t motion_count) {
 }
 
 bool FencingRobotApplication::startDrill(const std::string& id) {
+	if (shutdown_pending_) return reject("Shutdown confirmation is open");
 	if (drillState() == domain::DrillState::EmergencyStopped)
 		return reject("Emergency stop latched");
 	if (!isIdleForManualControl()) return reject("A drill, reset or manual movement is already active");
@@ -228,6 +229,7 @@ bool FencingRobotApplication::pauseDrill() {
 }
 
 bool FencingRobotApplication::resumeDrill() {
+	if (shutdown_pending_) return reject("Shutdown confirmation is open");
 	if (drillState() != domain::DrillState::Paused) return reject("Resume requires a paused drill");
 	if (!orchestrator_.resume()) return reject("Backend rejected resume", domain::CommandError::BackendUnavailable);
 	return accepted();
@@ -245,6 +247,7 @@ bool FencingRobotApplication::startCurrentDrill() {
 }
 
 bool FencingRobotApplication::resetDrill() {
+	if (shutdown_pending_) return reject("Shutdown confirmation is open");
 	if (drillState() == domain::DrillState::EmergencyStopped) return reject("Emergency stop latched");
 	if (drillState() == domain::DrillState::Resetting) return reject("Reset already in progress");
 	// Stop the current activity before checking whether recovery motion can begin.
@@ -275,6 +278,7 @@ bool FencingRobotApplication::isIdleForManualControl() const {
 }
 
 bool FencingRobotApplication::requestManualAxialMovement(double distance_m) {
+	if (shutdown_pending_) return reject("Shutdown confirmation is open");
 	if (!std::isfinite(distance_m) || distance_m == 0 || std::abs(distance_m) > 1.0)
 		return reject("Distance must be nonzero and between -1 and 1 metre", domain::CommandError::InvalidInput);
 	if (!isIdleForManualControl()) return reject("Manual base control requires idle state");
@@ -288,6 +292,7 @@ bool FencingRobotApplication::requestManualAxialMovement(double distance_m) {
 }
 
 bool FencingRobotApplication::requestManualRotation(double degrees) {
+	if (shutdown_pending_) return reject("Shutdown confirmation is open");
 	if (!isIdleForManualControl()) return reject("Rotation requires idle state");
 	if (!std::isfinite(degrees)) return reject("Invalid rotation", domain::CommandError::InvalidInput);
 	if (!motion_.commandManualRotation(degrees))

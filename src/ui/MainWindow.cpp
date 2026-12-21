@@ -1,6 +1,7 @@
 #include "ui/MainWindow.hpp"
 
 #include <QApplication>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDateTime>
@@ -1228,6 +1229,31 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     status_refresh->start(250);
 }
 
+void MainWindow::closeEvent(QCloseEvent* event) {
+    event->ignore();
+    if (close_pending_) return;
+
+    // The modal event loop continues to process remote requests.
+    close_pending_ = true;
+    control_.setShutdownPending(true);
+    QMessageBox warning(QMessageBox::Warning, "Close Fencing Robot",
+        "Closing the application will de-torque the arm motors. The arm may drop.",
+        QMessageBox::NoButton, this);
+    warning.setInformativeText(
+        "This dialog does not stop motion. Wait until the robot is still, then hold and support the arm before closing.");
+    auto* back = warning.addButton("Return", QMessageBox::RejectRole);
+    auto* close = warning.addButton("Close and De-torque", QMessageBox::DestructiveRole);
+    warning.setDefaultButton(back);
+    warning.setEscapeButton(back);
+    warning.exec();
+    if (warning.clickedButton() == close) {
+        event->accept();
+    } else {
+        control_.setShutdownPending(false);
+        close_pending_ = false;
+    }
+}
+
 const domain::MovementDefinition* MainWindow::movementFor(const std::string& id) const {
     const auto it = std::ranges::find(movements_, id, &domain::MovementDefinition::id);
     return it == movements_.end() ? nullptr : &*it;
@@ -1478,7 +1504,7 @@ void MainWindow::refreshStatus() {
         }
         const QString report = rows.join('\n');
         status_->setText(status_->text() + "\n\nCOMPLETED DRILL TIMING\n" + report);
-        if (!timing_popups_muted_ && reported_run_ != status.run_number) {
+        if (!close_pending_ && !timing_popups_muted_ && reported_run_ != status.run_number) {
             reported_run_ = status.run_number;
             auto* notice = new QMessageBox(QMessageBox::Warning, "Drill completed",
                 QString("%1 step(s) had timing differences.").arg(rows.size()), QMessageBox::Ok, this);

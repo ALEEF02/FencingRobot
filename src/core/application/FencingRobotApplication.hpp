@@ -45,6 +45,7 @@ class FencingRobotApplication final :
 
             // ForDrillOperation
             domain::DrillState drillState() const override;
+            void setShutdownPending(bool pending) override { shutdown_pending_ = pending; }
             bool startDrill(const std::string& drill_id) override;
             void selectDrill(const std::string& drill_id, bool unsaved) override;
             bool cancelDrill() override;
@@ -90,6 +91,7 @@ class FencingRobotApplication final :
             std::string last_drill_id_;
             std::string selected_drill_id_;
             bool unsaved_edits_{};
+            bool shutdown_pending_{};
             std::string pending_drill_id_;
             std::string last_error_;
             domain::CommandError command_error_{domain::CommandError::None};

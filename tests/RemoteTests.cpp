@@ -119,6 +119,12 @@ int main(int argc, char** argv) {
         core.selectDrill("sample", true);
         CHECK(post("drill/start").code == 409);
         core.selectDrill("sample", false);
+        core.setShutdownPending(true);
+        CHECK(post("drill/start").code == 409);
+        CHECK(post("drill/reset").code == 409);
+        CHECK(post("manual/axial", R"({"distance_m":0.1})").code == 409);
+        CHECK(get("status").body["drill_state"] == "Idle");
+        core.setShutdownPending(false);
         CHECK(post("drill/start").body["run_number"] == 1);
         CHECK(post("drill/start").code == 409);
         auto* first = send("drill/pause");
@@ -129,6 +135,9 @@ int main(int argc, char** argv) {
         CHECK(core.drillState() == domain::DrillState::Paused);
         CHECK(post("drill/start").code == 409);
         CHECK(post("manual/axial", R"({"distance_m":0.1})").code == 409);
+        core.setShutdownPending(true);
+        CHECK(post("drill/resume").code == 409);
+        core.setShutdownPending(false);
         CHECK(post("drill/resume").body["drill_state"] == "Running");
         CHECK(get("status").body["last_error"] == "");
         CHECK(post("drill/reset").code == 202);
@@ -153,7 +162,9 @@ int main(int argc, char** argv) {
             CHECK(get("status").body["manual_state"] == "Succeeded");
         }
         CHECK(post("drill/start").code == 200);
+        core.setShutdownPending(true);
         CHECK(post("emergency-stop").body["drill_state"] == "EmergencyStopped");
+        core.setShutdownPending(false);
         CHECK(post("emergency-stop").code == 200 && safe.requested());
         CHECK(post("drill/start").code == 409);
         CHECK(post("drill/reset").code == 409);

@@ -30,6 +30,9 @@ public:
                QWidget* parent = nullptr);
     void setRemoteStatus(const QString& message);
 
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
 private:
     bool addMotionStep(const QString& movement_id, double start_time_seconds);
     bool addPositioningStep(double speed_mps, double duration_seconds,
@@ -76,6 +79,7 @@ private:
     QPushButton* delete_button_{};
     bool draft_modified_{};
     bool timing_popups_muted_{};
+    bool close_pending_{};
     std::size_t reported_run_{};
     domain::Drill draft_;
     domain::Drill saved_draft_;

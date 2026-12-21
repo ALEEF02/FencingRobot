@@ -6,6 +6,7 @@ class ForDrillOperation {
 public:
     virtual ~ForDrillOperation() = default;
     virtual domain::DrillState drillState() const = 0;
+    virtual void setShutdownPending(bool pending) = 0;
     virtual bool startDrill(const std::string& drill_id) = 0;
     virtual void selectDrill(const std::string& drill_id, bool unsaved) = 0;
     virtual bool cancelDrill() = 0;

@@ -426,6 +426,16 @@ int main(int argc, char** argv) {
     advance(1s, 1s);
     advance(60s, 60s);
     CHECK(app.drillState() == domain::DrillState::Idle);
+    bool blocked_motion = false;
+    QTimer::singleShot(0, [&] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!warning || !warning->defaultButton()) return;
+        blocked_motion = !app.startCurrentDrill() && !app.resetDrill() &&
+                         !app.requestManualAxialMovement(0.1) && !app.requestManualRotation(10);
+        warning->defaultButton()->click();
+    });
+    CHECK(!window.close() && window.isVisible() && blocked_motion);
+    CHECK(app.drillState() == domain::DrillState::Idle);
     CHECK(app.startCurrentDrill());
     CHECK(motion.startedMovements().back() == "timing_fixture");
     advance(1s, 700ms);
@@ -436,7 +446,28 @@ int main(int argc, char** argv) {
     CHECK(std::ranges::any_of(window.findChildren<QLabel*>(), [](const QLabel* label) {
         return label->text().contains("backend measured 0.900 s");
     }));
-    ui::MainWindow next_session(app, app, app, app, "simulation");
-    CHECK(next_session.findChildren<QMessageBox*>().size() == 1);
+    {
+        ui::MainWindow next_session(app, app, app, app, "simulation");
+        CHECK(next_session.findChildren<QMessageBox*>().size() == 1);
+    }
+    QTimer::singleShot(0, [] {
+        QTest::keyClick(QApplication::activeModalWidget(), Qt::Key_Escape);
+    });
+    CHECK(!window.close() && window.isVisible());
+    QTimer::singleShot(0, [] {
+        auto* warning = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!warning || !warning->text().contains("de-torque") ||
+            !warning->informativeText().contains("support the arm") ||
+            warning->buttons().size() != 2 || !warning->defaultButton() ||
+            warning->defaultButton()->text() != "Return" ||
+            warning->escapeButton() != warning->defaultButton()) return;
+        for (auto* action : warning->buttons()) {
+            if (action->text() == "Close and De-torque") {
+                action->click();
+                return;
+            }
+        }
+    });
+    CHECK(window.close() && !window.isVisible());
     std::cout << "PASS: composer editing and persistence\n";
 }
