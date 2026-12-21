@@ -14,5 +14,6 @@ public:
     virtual std::string validateStep(const domain::Drill&, const domain::PositioningStep&,
                                       std::optional<std::size_t> replacing = {}) const = 0;
     virtual bool saveDrill(const domain::Drill& drill) = 0;
+    virtual bool deleteDrill(const std::string& id) = 0;
 };
 } // namespace fencing::ports::driving

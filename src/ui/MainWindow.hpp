@@ -37,10 +37,11 @@ private:
     bool editTimelineStep(bool positioning, std::size_t index,
                           double start_time_seconds, double duration_seconds);
     void removeTimelineStep(bool positioning, std::size_t index);
-    void clearDraft();
-    void loadSelectedDrill();
+    void switchDrill(int index);
+    void restoreDraft();
     bool saveDrill();
-    void setDraftModified(bool modified);
+    void deleteDrill();
+    void updateDraftState();
     void refreshEditor();
     void refreshStatus();
     void refreshSavedDrills();
@@ -58,6 +59,7 @@ private:
     std::vector<QPushButton*> navigation_buttons_;
     QStackedWidget* pages_{};
     QComboBox* saved_drills_{};
+    std::vector<domain::Drill> library_;
     QComboBox* handedness_{};
     QLineEdit* drill_name_{};
     DrillTimelineWidget* timeline_{};
@@ -66,9 +68,13 @@ private:
     QLabel* status_{};
     QString remote_status_;
     QPushButton* start_button_{};
+    QPushButton* save_button_{};
+    QPushButton* undo_button_{};
+    QPushButton* delete_button_{};
     bool draft_modified_{};
     std::size_t reported_run_{};
     domain::Drill draft_;
+    domain::Drill saved_draft_;
 };
 
 } // namespace fencing::ui

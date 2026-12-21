@@ -41,6 +41,7 @@ class FencingRobotApplication final :
             std::string validateStep(const domain::Drill&, const domain::PositioningStep&,
                                      std::optional<std::size_t> replacing = {}) const override;
             bool saveDrill(const domain::Drill& drill) override;
+            bool deleteDrill(const std::string& id) override;
 
             // ForDrillOperation
             domain::DrillState drillState() const override;

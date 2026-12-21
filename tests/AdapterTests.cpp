@@ -124,6 +124,13 @@ int main() {
         CHECK(closeEnough(migrated->motion_steps[0].start_time_seconds, 0.5));
         CHECK(closeEnough(migrated->motion_steps[0].duration_seconds, 2.37));
         CHECK(closeEnough(migrated->positioning_steps[0].duration_seconds, 4.0));
+        CHECK(upgraded.deleteDrill("concurrent"));
+        CHECK(!upgraded.deleteDrill("concurrent"));
+    }
+    {
+        adapters::SqliteRobotDataAdapter reopened(database_path);
+        CHECK(reopened.listDrills().empty());
+        CHECK(reopened.findMovement("custom_move"));
     }
 
     const auto future_path = directory / "future.sqlite3";

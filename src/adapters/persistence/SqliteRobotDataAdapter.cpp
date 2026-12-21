@@ -451,6 +451,18 @@ bool SqliteRobotDataAdapter::saveDrill(const domain::Drill& drill) {
     }
 }
 
+bool SqliteRobotDataAdapter::deleteDrill(const std::string& id) {
+    try {
+        // The foreign keys on both step tables cascade in this same statement.
+        Statement statement(database_, "DELETE FROM drills WHERE id = ?");
+        statement.bind(1, id);
+        statement.execute();
+        return sqlite3_changes(database_) == 1;
+    } catch (...) {
+        return false;
+    }
+}
+
 domain::RobotConfiguration SqliteRobotDataAdapter::loadConfiguration() const {
     Statement statement(
         database_,

@@ -19,6 +19,9 @@ bool InMemoryRobotDataAdapter::saveDrill(const domain::Drill& drill) {
     drills_[drill.id] = drill;
     return true;
 }
+bool InMemoryRobotDataAdapter::deleteDrill(const std::string& id) {
+    return drills_.erase(id) == 1;
+}
 std::vector<domain::MovementDefinition> InMemoryRobotDataAdapter::listMovements() const {
     std::vector<domain::MovementDefinition> result;
     result.reserve(movements_.size());

@@ -171,5 +171,14 @@ int main() {
     CHECK(safe.requested());
     CHECK(app.drillState() == domain::DrillState::EmergencyStopped);
     CHECK(!app.startDrill("sample") && "Emergency stop remains latched");
+    CHECK(app.deleteDrill("short_test"));
+    CHECK(!app.startCurrentDrill());
+    CHECK(app.checkRobotStatus().last_error.find("Select") != std::string::npos);
+    CHECK(!app.deleteDrill("short_test"));
+    CHECK(app.deleteDrill("sample"));
+    CHECK(app.listDrills().empty());
+    application::FencingRobotApplication reopened(motion, calibration, data, power, health, safe);
+    CHECK(reopened.listDrills().empty());
+    CHECK(reopened.listMovements().size() == catalog.size());
     std::cout << "PASS: simulation-only architecture smoke tests\n";
 }

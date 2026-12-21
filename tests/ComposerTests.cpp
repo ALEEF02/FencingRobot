@@ -8,9 +8,11 @@
 #include "ui/MainWindow.hpp"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -34,6 +36,23 @@
 } } while(false)
 
 namespace {
+void answerDialog(const QString& title, QMessageBox::ButtonRole role, const QString& expected = {}) {
+    QTimer::singleShot(0, [=] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (box && box->windowTitle() == title && box->text().contains(expected) &&
+            box->defaultButton() == box->button(QMessageBox::Cancel)) {
+            for (auto* button : box->buttons()) {
+                if (box->buttonRole(button) == role) {
+                    button->click();
+                    return;
+                }
+            }
+        }
+        std::cerr << "Missing or unexpected dialog: " << title.toStdString() << "\n";
+        std::exit(EXIT_FAILURE);
+    });
+}
+
 // Use the resize cursor to find the handles at the current timeline zoom.
 std::vector<QPointF> motionHandles(QWidget& timeline) {
     std::vector<QPointF> handles;
@@ -114,6 +133,29 @@ int main(int argc, char** argv) {
     for (auto* widget : window.findChildren<QWidget*>())
         if (widget->accessibleName() == "Drill timeline") timeline = widget;
     CHECK(timeline && button("New") && button("Timing fixture") && button("Forward") && button("Save drill"));
+    QComboBox* picker = nullptr;
+    for (auto* combo : window.findChildren<QComboBox*>())
+        if (combo->accessibleName() == "Saved drills") picker = combo;
+    QLineEdit* name = nullptr;
+    for (auto* edit : window.findChildren<QLineEdit*>())
+        if (edit->accessibleName() == "Drill name") name = edit;
+    auto* save = button("Save drill");
+    auto* undo = button("Undo changes");
+    auto* remove = button("Delete drill");
+    CHECK(picker && name && undo && remove && !button("Load"));
+    const auto edits = [&](bool modified) {
+        return save->isEnabled() == modified && undo->isEnabled() == modified;
+    };
+    CHECK(edits(false) && remove->isEnabled() && name->text() == "Sample drill");
+    name->setText("Changed");
+    CHECK(edits(true) && !app.startCurrentDrill());
+    CHECK(app.checkRobotStatus().last_error.find("Save") != std::string::npos);
+    name->setText("Sample drill");
+    CHECK(edits(false));
+    name->setText("Unsaved");
+    button("Timing fixture")->click();
+    undo->click();
+    CHECK(edits(false) && name->text() == "Sample drill" && motionHandles(*timeline).size() == 8);
     auto* zoom = window.findChild<QSlider*>();
     CHECK(zoom && zoom->accessibleName() == "Timeline zoom");
     auto* viewport = timeline->parentWidget();
@@ -127,7 +169,7 @@ int main(int argc, char** argv) {
         return fits(viewport) && timeline->height() == viewport->height() &&
                fits(zoom) && fits(start_button) && fits(button("Reset")) &&
                fits(button("Cancel")) && fits(button("EMERGENCY STOP")) &&
-               fits(button("Backward")) && fits(button("Save drill"));
+               fits(button("Backward")) && fits(save) && fits(undo) && fits(remove);
     };
     CHECK(composer_fits());
     for (const auto& [page, action] : {std::pair{"REPOSITION", "Rotate base"},
@@ -172,7 +214,13 @@ int main(int argc, char** argv) {
         CHECK(card->accessibleDescription().contains(QString("Max %1").arg(movement.maximum_duration_seconds)));
     }
     button("New")->click();
+    CHECK(edits(false) && !remove->isEnabled() && picker->currentIndex() == -1);
+    button("Forward")->click();
+    CHECK(edits(true));
+    undo->click();
+    CHECK(edits(false));
     button("Timing fixture")->click();
+    CHECK(edits(true));
     button("Forward")->click();
     auto handles = motionHandles(*timeline);
     CHECK(handles.size() == 2);
@@ -220,9 +268,42 @@ int main(int argc, char** argv) {
     CHECK(std::abs(saved->motion_steps[1].duration_seconds - 1.55) < 1e-6);
     CHECK(saved->positioning_steps.size() == 1);
     CHECK(saved->positioning_steps[0].start_time_seconds == 0 && saved->positioning_steps[0].duration_seconds == 2);
-    button("Load")->click();
+    const auto saved_id = QString::fromStdString(saved->id);
+    CHECK(edits(false) && remove->isEnabled() && picker->currentData() == saved_id);
+    picker->setCurrentIndex(picker->findData("sample"));
+    CHECK(name->text() == "Sample drill" && motionHandles(*timeline).size() == 8);
+    name->setText("Z renamed");
+    answerDialog("Unsaved changes", QMessageBox::RejectRole);
+    picker->setCurrentIndex(picker->findData(saved_id));
+    CHECK(name->text() == "Z renamed" && picker->currentData() == "sample" && edits(true));
+    // Saving reorders the list. The original destination still loads.
+    answerDialog("Unsaved changes", QMessageBox::AcceptRole);
+    picker->setCurrentIndex(picker->findData(saved_id));
+    CHECK(data.findDrill("sample")->name == "Z renamed");
+    CHECK(name->text() == "Untitled drill" && picker->currentData() == saved_id && edits(false));
+    picker->setCurrentIndex(picker->findData("sample"));
+    name->setText("Unsaved rename");
+    answerDialog("Delete drill", QMessageBox::RejectRole, "Z renamed");
+    remove->click();
+    CHECK(name->text() == "Unsaved rename" && data.findDrill("sample") && edits(true));
+    answerDialog("Delete drill", QMessageBox::DestructiveRole, "Z renamed");
+    remove->click();
+    CHECK(!data.findDrill("sample") && data.findDrill(saved->id));
+    CHECK(picker->count() == 1 && picker->currentIndex() == -1);
+    CHECK(!remove->isEnabled() && edits(false) && motionHandles(*timeline).empty());
+    CHECK(!app.startCurrentDrill() && app.checkRobotStatus().last_error.find("Select") != std::string::npos);
+    name->setText("Discard this draft");
+    answerDialog("Unsaved changes", QMessageBox::DestructiveRole);
+    picker->setCurrentIndex(0);
+    CHECK(name->text() == "Untitled drill" && picker->currentData() == saved_id && edits(false));
     handles = motionHandles(*timeline);
     CHECK(handles.size() == 4);
+    drag(*timeline, handles[3], handles[3] + QPointF(0.25 * pixels_per_second, 0));
+    CHECK(edits(true));
+    const auto resized = motionHandles(*timeline);
+    CHECK(resized.size() == 4);
+    drag(*timeline, resized[3], handles[3]);
+    CHECK(edits(false));
     drag(*timeline, handles[3], handles[3] + QPointF(4 * pixels_per_second, 0));
     CHECK(start_button->text() != "Start selected drill");
     CHECK(app.configureHandedness(domain::Handedness::Right) && app.calibrateRobot());

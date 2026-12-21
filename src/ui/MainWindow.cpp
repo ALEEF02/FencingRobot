@@ -29,6 +29,7 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyle>
@@ -114,6 +115,19 @@ QString movementLabel(const std::string& movement_id) {
     label.replace('_', ' ');
     if (!label.isEmpty()) label[0] = label[0].toUpper();
     return label;
+}
+
+bool sameTimeline(const domain::Drill& left, const domain::Drill& right) {
+    // Dragging back to a grid line can introduce floating-point roundoff.
+    const auto same_time = [](const auto& a, const auto& b) {
+        return std::abs(a.start_time_seconds - b.start_time_seconds) < 1e-9 &&
+               std::abs(a.duration_seconds - b.duration_seconds) < 1e-9;
+    };
+    return std::ranges::equal(left.motion_steps, right.motion_steps, [&](const auto& a, const auto& b) {
+        return a.movement_id == b.movement_id && same_time(a, b);
+    }) && std::ranges::equal(left.positioning_steps, right.positioning_steps, [&](const auto& a, const auto& b) {
+        return a.speed_mps == b.speed_mps && same_time(a, b);
+    });
 }
 
 } // namespace
@@ -734,6 +748,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QPushButton[role="positionCard"] { background: #162B39; color: #C9E8F8;
             border-color: #315C74; text-align: left; }
         QPushButton[role="positionCard"]:hover { border-color: #4BA3D9; }
+        QPushButton[role]:disabled { color: #858C99; background: #1C2028; border-color: #303540; }
         QLineEdit, QComboBox, QDoubleSpinBox { background: #11151B; color: #EDF0F4;
             border: 1px solid #3A414E; border-radius: 7px; padding: 9px 11px;
             min-height: 20px; selection-background-color: #6B592D; }
@@ -825,14 +840,18 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     saved_drills_->setMinimumWidth(150);
     saved_drills_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     saved_drills_->setAccessibleName("Saved drills");
-    auto* load_button = actionButton("Load");
+    saved_drills_->setPlaceholderText("Select a drill");
     auto* new_button = actionButton("New");
-    auto* save_button = actionButton("Save drill", "primary");
-    document_bar->addWidget(drill_name_, 1);
+    save_button_ = actionButton("Save drill", "primary");
+    undo_button_ = actionButton("Undo changes");
+    undo_button_->setToolTip("Discard all changes since the last save");
+    delete_button_ = actionButton("Delete drill", "danger");
     document_bar->addWidget(saved_drills_, 1);
-    document_bar->addWidget(load_button);
     document_bar->addWidget(new_button);
-    document_bar->addWidget(save_button);
+    document_bar->addWidget(drill_name_, 1);
+    document_bar->addWidget(save_button_);
+    document_bar->addWidget(undo_button_);
+    document_bar->addWidget(delete_button_);
     drill_layout->addLayout(document_bar);
 
     auto* palette = new QFrame;
@@ -973,7 +992,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     start_button_ = actionButton("Start selected drill", "primary");
     auto* pause_button = actionButton("Pause");
     auto* resume_button = actionButton("Resume");
-    auto* reset_button = actionButton("Reset");
+    auto* reset_button = actionButton("Reset robot");
     auto* cancel_button = actionButton("Cancel", "danger");
     run_bar->addWidget(start_button_);
     run_bar->addWidget(pause_button);
@@ -1067,13 +1086,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     configuration_layout->addStretch();
     pages_->addWidget(configuration_page);
 
-    connect(drill_name_, &QLineEdit::textEdited, this, [this] { setDraftModified(true); });
-    connect(saved_drills_, &QComboBox::currentIndexChanged, this, [this] {
-        control_.selectDrill(saved_drills_->currentData().toString().toStdString(), draft_modified_);
-    });
-    connect(new_button, &QPushButton::clicked, this, [this] { clearDraft(); });
-    connect(load_button, &QPushButton::clicked, this, [this] { loadSelectedDrill(); });
-    connect(save_button, &QPushButton::clicked, this, [this] { saveDrill(); });
+    connect(drill_name_, &QLineEdit::textChanged, this, &MainWindow::updateDraftState);
+    connect(saved_drills_, &QComboBox::currentIndexChanged, this, &MainWindow::switchDrill);
+    connect(new_button, &QPushButton::clicked, this, [this] { switchDrill(-1); });
+    connect(save_button_, &QPushButton::clicked, this, &MainWindow::saveDrill);
+    connect(undo_button_, &QPushButton::clicked, this, &MainWindow::restoreDraft);
+    connect(delete_button_, &QPushButton::clicked, this, &MainWindow::deleteDrill);
     connect(start_button_, &QPushButton::clicked, this, [this] {
         if (draft_modified_ && !saveDrill()) return;
         if (!control_.startCurrentDrill()) {
@@ -1129,8 +1147,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     connect(status_button, &QPushButton::clicked, this, [this] { refreshStatus(); });
 
     refreshSavedDrills();
-    if (saved_drills_->count() > 0) loadSelectedDrill();
-    else clearDraft();
+    switchDrill(library_.empty() ? -1 : 0);
     refreshStatus();
 
     auto* status_refresh = new QTimer(this);
@@ -1153,7 +1170,6 @@ bool MainWindow::addMotionStep(const QString& movement_id, double start_time_sec
     }
     draft_.motion_steps.push_back(step);
     std::ranges::sort(draft_.motion_steps, {}, &domain::MotionStep::start_time_seconds);
-    setDraftModified(true);
     refreshEditor();
     return true;
 }
@@ -1166,7 +1182,6 @@ bool MainWindow::addPositioningStep(double speed_mps, double duration_seconds, d
     }
     draft_.positioning_steps.push_back(step);
     std::ranges::sort(draft_.positioning_steps, {}, &domain::PositioningStep::start_time_seconds);
-    setDraftModified(true);
     refreshEditor();
     return true;
 }
@@ -1186,7 +1201,6 @@ bool MainWindow::editTimelineStep(bool positioning, std::size_t index, double st
         return true;
     };
     if (!(positioning ? edit(draft_.positioning_steps) : edit(draft_.motion_steps))) return false;
-    setDraftModified(true);
     refreshEditor();
     return true;
 }
@@ -1199,7 +1213,6 @@ void MainWindow::removeTimelineStep(bool positioning, std::size_t index) {
     } else if (index < draft_.motion_steps.size()) {
         draft_.motion_steps.erase(draft_.motion_steps.begin() + index);
     }
-    setDraftModified(true);
     refreshEditor();
 }
 
@@ -1220,34 +1233,42 @@ double MainWindow::nextPositioningStart() const {
     return std::ceil(next / kTimelineSnapSeconds) * kTimelineSnapSeconds;
 }
 
-void MainWindow::clearDraft() {
-    draft_ = {};
-    saved_drills_->setCurrentIndex(-1);
-    setDraftModified(false);
-    drill_name_->setText("Untitled drill");
-    refreshEditor();
+void MainWindow::switchDrill(int index) {
+    // Saving a renamed drill can reorder the list. Keep the requested drill by value.
+    auto next = index < 0 ? domain::Drill{.name = "Untitled drill"} : library_.at(index);
+    if (draft_modified_) {
+        const QSignalBlocker blocker(saved_drills_);
+        saved_drills_->setCurrentIndex(saved_drills_->findData(QString::fromStdString(saved_draft_.id)));
+        const auto choice = QMessageBox::question(this, "Unsaved changes",
+            "Save changes to the current drill before switching?",
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (choice == QMessageBox::Save) {
+            if (!saveDrill()) return;
+        } else if (choice != QMessageBox::Discard) {
+            return;
+        }
+    }
+    saved_draft_ = std::move(next);
+    restoreDraft();
 }
 
-void MainWindow::loadSelectedDrill() {
-    const std::string id = saved_drills_->currentData().toString().toStdString();
-    const auto drills = drills_.listDrills();
-    const auto drill = std::ranges::find_if(drills, [&id](const auto& candidate) {
-        return candidate.id == id;
-    });
-    if (drill == drills.end()) {
-        showFailure("Load drill");
-        return;
-    }
-    draft_ = *drill;
-    setDraftModified(false);
+void MainWindow::restoreDraft() {
+    const QSignalBlocker block_selection(saved_drills_);
+    const QSignalBlocker block_name(drill_name_);
+    draft_ = saved_draft_;
+    saved_drills_->setCurrentIndex(saved_drills_->findData(QString::fromStdString(draft_.id)));
     drill_name_->setText(QString::fromStdString(draft_.name));
     refreshEditor();
 }
 
-void MainWindow::setDraftModified(bool modified) {
-    draft_modified_ = modified;
-    control_.selectDrill(saved_drills_->currentData().toString().toStdString(), modified);
-    start_button_->setText(modified ? "Save and start selected drill" : "Start selected drill");
+void MainWindow::updateDraftState() {
+    draft_.name = drill_name_->text().toStdString();
+    draft_modified_ = draft_.name != saved_draft_.name || !sameTimeline(draft_, saved_draft_);
+    save_button_->setEnabled(draft_modified_);
+    undo_button_->setEnabled(draft_modified_);
+    delete_button_->setEnabled(!saved_draft_.id.empty());
+    control_.selectDrill(saved_draft_.id, draft_modified_);
+    start_button_->setText(draft_modified_ ? "Save and start selected drill" : "Start selected drill");
 }
 
 bool MainWindow::saveDrill() {
@@ -1258,31 +1279,52 @@ bool MainWindow::saveDrill() {
         return false;
     }
 
-    draft_.name = name.toStdString();
-    if (draft_.id.empty()) {
+    auto candidate = draft_;
+    candidate.name = name.toStdString();
+    if (candidate.id.empty()) {
         QString slug = name.toLower();
         slug.replace(QRegularExpression("[^a-z0-9]+"), "_");
         slug = slug.trimmed();
         if (slug.isEmpty()) slug = "drill";
-        draft_.id = QString("%1_%2")
+        candidate.id = QString("%1_%2")
                         .arg(slug)
                         .arg(QDateTime::currentMSecsSinceEpoch())
                         .toStdString();
     }
 
-    if (!drills_.saveDrill(draft_)) {
+    if (!drills_.saveDrill(candidate)) {
         showFailure("Save drill");
         return false;
     }
-    const QString saved_id = QString::fromStdString(draft_.id);
+    saved_draft_ = std::move(candidate);
     refreshSavedDrills();
-    const int index = saved_drills_->findData(saved_id);
-    if (index >= 0) saved_drills_->setCurrentIndex(index);
-    setDraftModified(false);
+    restoreDraft();
     return true;
 }
 
+void MainWindow::deleteDrill() {
+    if (saved_draft_.id.empty()) return;
+    QMessageBox confirm(QMessageBox::Warning, "Delete drill",
+        QString("Permanently delete “%1”?").arg(QString::fromStdString(saved_draft_.name)),
+        QMessageBox::Cancel, this);
+    confirm.setTextFormat(Qt::PlainText);
+    if (draft_modified_) confirm.setInformativeText("Unsaved changes will also be lost.");
+    auto* remove = confirm.addButton("Delete drill", QMessageBox::DestructiveRole);
+    confirm.setDefaultButton(QMessageBox::Cancel);
+    confirm.exec();
+    if (confirm.clickedButton() != remove) return;
+    if (!drills_.deleteDrill(saved_draft_.id)) {
+        showFailure("Delete drill");
+        return;
+    }
+    // Do not silently make a different drill the target of a remote Start.
+    saved_draft_ = {.name = "Untitled drill"};
+    refreshSavedDrills();
+    restoreDraft();
+}
+
 void MainWindow::refreshEditor() {
+    updateDraftState();
     timeline_->setDraft(&draft_);
     double duration = 0.0;
     for (const auto& step : draft_.motion_steps) {
@@ -1310,14 +1352,13 @@ void MainWindow::refreshEditor() {
 }
 
 void MainWindow::refreshSavedDrills() {
-    const QVariant selected = saved_drills_->currentData();
+    const QSignalBlocker blocker(saved_drills_);
+    library_ = drills_.listDrills();
     saved_drills_->clear();
-    for (const auto& drill : drills_.listDrills()) {
+    for (const auto& drill : library_) {
         saved_drills_->addItem(QString::fromStdString(drill.name),
                                QString::fromStdString(drill.id));
     }
-    const int previous = saved_drills_->findData(selected);
-    if (previous >= 0) saved_drills_->setCurrentIndex(previous);
 }
 
 void MainWindow::setRemoteStatus(const QString& message) {

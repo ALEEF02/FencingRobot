@@ -30,15 +30,20 @@ const std::array<domain::MovementDefinition, 7>& initialMovementLibrary() {
 }
 
 void seedInitialData(ports::driven::ForPersistingRobotData& data) {
+	bool new_library = true;
 	for (const auto& movement : initialMovementLibrary()) {
 		// Persistence adapters store the library; they do not decide its contents.
-		if (!data.findMovement(movement.id) && !data.saveMovement(movement))
+		if (data.findMovement(movement.id)) {
+			new_library = false;
+		} else if (!data.saveMovement(movement)) {
 			throw std::runtime_error("Unable to store initial movement: " + movement.id);
+		}
 	}
 
 	const auto& motions = initialMovementLibrary();
 
-	if (!data.findDrill("sample")) {
+	// Seed once alongside the built-ins so a deleted sample stays deleted.
+	if (new_library && !data.findDrill("sample")) {
 		const domain::Drill sample{
 			.id = "sample",
 			.name = "Sample drill",
@@ -157,6 +162,13 @@ std::string FencingRobotApplication::validateDrill(const domain::Drill& drill) c
 bool FencingRobotApplication::saveDrill(const domain::Drill& drill) {
 	if (auto issue = validateDrill(drill); !issue.empty()) return reject(issue);
 	if (!data_.saveDrill(drill)) return reject("Unable to store drill");
+	return accepted();
+}
+
+bool FencingRobotApplication::deleteDrill(const std::string& id) {
+	if (id.empty()) return reject("Select a saved drill to delete");
+	if (!data_.deleteDrill(id)) return reject("Unable to delete the saved drill");
+	if (selected_drill_id_ == id) selectDrill({}, false);
 	return accepted();
 }
 
