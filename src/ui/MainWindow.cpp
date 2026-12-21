@@ -739,8 +739,9 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QPushButton[role="primary"] { background: #F0C85A; color: #171A20;
             border-color: #F0C85A; }
         QPushButton[role="primary"]:hover { background: #F6D778; }
-        QPushButton[role="danger"] { background: #3A2024; color: #F2B5BC;
-            border-color: #704149; font-size: 12px; padding-left: 8px; padding-right: 8px; }
+        QPushButton[role="danger"], QPushButton[role="cancel"] {
+            background: #3A2024; color: #F2B5BC; border-color: #704149; }
+        QPushButton[role="danger"] { font-size: 12px; padding-left: 8px; padding-right: 8px; }
         QPushButton[role="motionCard"] {
             background: #26241F; color: #F3E7C4; border-color: #5F5335;
             text-align: left; padding: 3px 8px; font-size: 13px; }
@@ -990,16 +991,16 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
 
     auto* run_bar = new QHBoxLayout;
     start_button_ = actionButton("Start selected drill", "primary");
-    auto* pause_button = actionButton("Pause");
-    auto* resume_button = actionButton("Resume");
+    pause_button_ = actionButton("Pause");
+    resume_button_ = actionButton("Resume");
+    cancel_button_ = actionButton("Cancel", "cancel");
     auto* reset_button = actionButton("Reset robot");
-    auto* cancel_button = actionButton("Cancel", "danger");
     run_bar->addWidget(start_button_);
-    run_bar->addWidget(pause_button);
-    run_bar->addWidget(resume_button);
+    run_bar->addWidget(pause_button_);
+    run_bar->addWidget(resume_button_);
+    run_bar->addWidget(cancel_button_);
     run_bar->addWidget(reset_button);
     run_bar->addStretch();
-    run_bar->addWidget(cancel_button);
     drill_layout->addLayout(run_bar);
     pages_->addWidget(drill_page);
 
@@ -1099,11 +1100,11 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         }
         refreshStatus();
     });
-    connect(pause_button, &QPushButton::clicked, this, [this] {
+    connect(pause_button_, &QPushButton::clicked, this, [this] {
         if (!control_.pauseDrill()) showFailure("Pause drill");
         refreshStatus();
     });
-    connect(resume_button, &QPushButton::clicked, this, [this] {
+    connect(resume_button_, &QPushButton::clicked, this, [this] {
         if (!control_.resumeDrill()) showFailure("Resume drill");
         refreshStatus();
     });
@@ -1111,7 +1112,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         if (!control_.resetDrill()) showFailure("Reset drill");
         refreshStatus();
     });
-    connect(cancel_button, &QPushButton::clicked, this, [this] {
+    connect(cancel_button_, &QPushButton::clicked, this, [this] {
         if (!control_.cancelDrill()) showFailure("Cancel drill");
         refreshStatus();
     });
@@ -1374,6 +1375,10 @@ void MainWindow::refreshStatus() {
                              ? "Right"
                              : "Unknown";
     state_badge_->setText(drillStateLabel(status.drill_state));
+    const bool running = status.drill_state == domain::DrillState::Running;
+    pause_button_->setEnabled(running);
+    cancel_button_->setEnabled(running);
+    resume_button_->setEnabled(status.drill_state == domain::DrillState::Paused);
     status_->setText(
         QString("DRILL STATE\n%1\n\nROBOT CONFIGURATION\nHandedness: %2\n"
                 "Calibration: %3\n\nPOWER\n%4% available (simulated)\n\n"
@@ -1401,12 +1406,16 @@ void MainWindow::refreshStatus() {
         }
         const QString report = rows.join('\n');
         status_->setText(status_->text() + "\n\nCOMPLETED DRILL TIMING\n" + report);
-        if (reported_run_ != status.run_number) {
+        if (!timing_popups_muted_ && reported_run_ != status.run_number) {
             reported_run_ = status.run_number;
             auto* notice = new QMessageBox(QMessageBox::Warning, "Drill completed",
                 QString("%1 step(s) had timing differences.").arg(rows.size()), QMessageBox::Ok, this);
-            notice->setInformativeText("Observed timings are available in Robot status.");
+            notice->setInformativeText("Timing details remain available in Robot monitor.");
             notice->setDetailedText(report);
+            auto* mute = notice->addButton("Mute for this session", QMessageBox::ActionRole);
+            notice->setDefaultButton(QMessageBox::Ok);
+            notice->setEscapeButton(QMessageBox::Ok);
+            connect(mute, &QPushButton::clicked, this, [this] { timing_popups_muted_ = true; });
             notice->setAttribute(Qt::WA_DeleteOnClose);
             notice->show();
         }

@@ -68,10 +68,14 @@ private:
     QLabel* status_{};
     QString remote_status_;
     QPushButton* start_button_{};
+    QPushButton* pause_button_{};
+    QPushButton* resume_button_{};
+    QPushButton* cancel_button_{};
     QPushButton* save_button_{};
     QPushButton* undo_button_{};
     QPushButton* delete_button_{};
     bool draft_modified_{};
+    bool timing_popups_muted_{};
     std::size_t reported_run_{};
     domain::Drill draft_;
     domain::Drill saved_draft_;

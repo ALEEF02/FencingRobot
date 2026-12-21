@@ -128,7 +128,18 @@ int main(int argc, char** argv) {
         return label->text().contains("http://127.0.0.1:8080");
     }));
     CHECK(start_button);
-    CHECK(button("Reset") && !button("Restart"));
+    auto* reset = button("Reset robot");
+    CHECK(reset && !button("Restart"));
+    auto* pause_button = button("Pause");
+    auto* resume = button("Resume");
+    auto* cancel = button("Cancel");
+    CHECK(pause_button && resume && cancel);
+    CHECK(resume->x() < cancel->x() && cancel->x() < reset->x());
+    CHECK(cancel->font() == resume->font() && cancel->font() == reset->font());
+    const auto controls_disabled = [&] {
+        return !pause_button->isEnabled() && !resume->isEnabled() && !cancel->isEnabled();
+    };
+    CHECK(controls_disabled());
     QWidget* timeline = nullptr;
     for (auto* widget : window.findChildren<QWidget*>())
         if (widget->accessibleName() == "Drill timeline") timeline = widget;
@@ -167,8 +178,8 @@ int main(int argc, char** argv) {
     };
     const auto composer_fits = [&] {
         return fits(viewport) && timeline->height() == viewport->height() &&
-               fits(zoom) && fits(start_button) && fits(button("Reset")) &&
-               fits(button("Cancel")) && fits(button("EMERGENCY STOP")) &&
+               fits(zoom) && fits(start_button) && fits(reset) &&
+               fits(pause_button) && fits(resume) && fits(cancel) && fits(button("EMERGENCY STOP")) &&
                fits(button("Backward")) && fits(save) && fits(undo) && fits(remove);
     };
     CHECK(composer_fits());
@@ -311,6 +322,16 @@ int main(int argc, char** argv) {
     CHECK(app.checkRobotStatus().last_error.find("Save") != std::string::npos);
     start_button->click();
     CHECK(app.drillState() == domain::DrillState::Running);
+    CHECK(pause_button->isEnabled() && !resume->isEnabled() && cancel->isEnabled());
+    pause_button->click();
+    CHECK(app.drillState() == domain::DrillState::Paused);
+    CHECK(!pause_button->isEnabled() && resume->isEnabled() && !cancel->isEnabled());
+    resume->click();
+    CHECK(app.drillState() == domain::DrillState::Running);
+    CHECK(pause_button->isEnabled() && !resume->isEnabled() && cancel->isEnabled());
+    cancel->click();
+    CHECK(app.drillState() == domain::DrillState::Cancelled && controls_disabled());
+    start_button->click();
     CHECK(data.findDrill(saved->id)->motion_steps[1].duration_seconds == 3.0);
     const auto advance = [&](auto host, auto playback) {
         host_time += host;
@@ -324,17 +345,39 @@ int main(int argc, char** argv) {
     CHECK(window.findChildren<QMessageBox*>().empty());
     advance(3s, 3s);
     CHECK(app.drillState() == domain::DrillState::Completed);
+    CHECK(controls_disabled());
     const auto reports = window.findChildren<QMessageBox*>();
     CHECK(reports.size() == 1 && reports.front()->detailedText().contains("next step waited"));
     CHECK(reports.front()->detailedText().contains("backend measured 0.850 s"));
     button("Refresh status")->click();
     CHECK(window.findChildren<QMessageBox*>().size() == 1);
-    button("Reset")->click();
+    auto* notice = reports.front();
+    CHECK(notice->defaultButton() == notice->button(QMessageBox::Ok));
+    QAbstractButton* mute = nullptr;
+    for (auto* action : notice->buttons()) {
+        if (action->text() == "Mute for this session") mute = action;
+    }
+    CHECK(mute);
+    mute->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    CHECK(window.findChildren<QMessageBox*>().empty());
+    reset->click();
     CHECK(app.drillState() == domain::DrillState::Resetting);
+    CHECK(controls_disabled());
     advance(1s, 1s);
     advance(60s, 60s);
     CHECK(app.drillState() == domain::DrillState::Idle);
     CHECK(app.startCurrentDrill());
     CHECK(motion.startedMovements().back() == "timing_fixture");
+    advance(1s, 700ms);
+    advance(210ms, 200ms);
+    advance(3s, 3s);
+    CHECK(app.drillState() == domain::DrillState::Completed);
+    CHECK(window.findChildren<QMessageBox*>().empty());
+    CHECK(std::ranges::any_of(window.findChildren<QLabel*>(), [](const QLabel* label) {
+        return label->text().contains("backend measured 0.900 s");
+    }));
+    ui::MainWindow next_session(app, app, app, app, "simulation");
+    CHECK(next_session.findChildren<QMessageBox*>().size() == 1);
     std::cout << "PASS: composer editing and persistence\n";
 }
