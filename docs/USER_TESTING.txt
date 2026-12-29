@@ -1,0 +1,20 @@
+User testing
+	Colin
+		Pressed the icon 3 times to get it running
+		>> I notice it always fails once on boot
+		Clicked new drill
+		Tried dragging items onto the timeline failed, figured out tapping
+		Asked if there's "ANDs or ORs"
+		Renamed his new drill to "3 parries"
+		Asked if there's a "pause function after the cut"
+			I expained that he just needs open space
+		Engarde, cut3, en garde, cut4, en garde, cut 5
+			Resized some of them
+			Hit save drill
+		>> Instead of a always present box, perhaps a "rename drill" button that pops up a typing modal
+		Suited up
+		Asked how to start the selected drill, noted button, went for remote instead
+			Subsequently moved the first moves forward [to create a buffer time]
+		Tried to push it back, but the wheels were torqued
+			Remote didn't connect because he didn't enable the hotspot
+		Cut 3 failed (step 3) because the arms didn't reach it's saved target
