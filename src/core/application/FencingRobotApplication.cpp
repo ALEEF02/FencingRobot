@@ -16,12 +16,12 @@ domain::MovementDefinition cut(const char* id, const char* name) {
 
 const auto& initialMovementLibrary() {
 	static const std::array<domain::MovementDefinition, 16> movements{{
-		{.id = "parry_3", .display_name = "Parry 3", .duration_seconds = 0.4,
-		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
-		{.id = "parry_4", .display_name = "Parry 4", .duration_seconds = 0.4,
-		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
-		{.id = "parry_5", .display_name = "Parry 5", .duration_seconds = 0.4,
-		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
+		{.id = "parry_3", .display_name = "Parry 3", .duration_seconds = 0.75,
+		 .built_in = true, .minimum_duration_seconds = 0.3, .maximum_duration_seconds = 1.5},
+		{.id = "parry_4", .display_name = "Parry 4", .duration_seconds = 0.75,
+		 .built_in = true, .minimum_duration_seconds = 0.3, .maximum_duration_seconds = 1.5},
+		{.id = "parry_5", .display_name = "Parry 5", .duration_seconds = 0.75,
+		 .built_in = true, .minimum_duration_seconds = 0.3, .maximum_duration_seconds = 1.5},
 		cut("parry_3_to_cut_3", "Parry 3 Riposte 3"),
 		cut("parry_3_to_cut_4", "Parry 3 Riposte 4"),
 		cut("parry_3_to_cut_5", "Parry 3 Riposte 5"),
