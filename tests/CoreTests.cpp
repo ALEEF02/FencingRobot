@@ -28,7 +28,7 @@ int main() {
     adapters::DemoSafePowerAdapter safe;
     CHECK(data.listMovements().empty());
     CHECK(!data.findDrill("sample"));
-    // Keep timing scenarios independent of the installation's seven motion policies.
+    // Keep timing scenarios independent of the installation's motion policies.
     CHECK(data.saveMovement({.id = "timing_fixture", .display_name = "Timing fixture",
                              .duration_seconds = 1.5, .minimum_duration_seconds = 0.75,
                              .maximum_duration_seconds = 3.0}));
@@ -38,7 +38,20 @@ int main() {
         playback_time += playback;
         app.tick();
     };
-    CHECK(std::ranges::count(app.listMovements(), true, &domain::MovementDefinition::built_in) == 7);
+    const auto built_ins = app.listMovements();
+    CHECK(std::ranges::count(built_ins, true, &domain::MovementDefinition::built_in) == 16);
+    for (int cut = 3; cut <= 5; ++cut) {
+        const auto id = "cut_" + std::to_string(cut);
+        const auto reference = data.findMovement(id);
+        CHECK(reference);
+        for (int parry = 3; parry <= 5; ++parry) {
+            const auto move = data.findMovement("parry_" + std::to_string(parry) + "_to_" + id);
+            CHECK(move && move->built_in);
+            CHECK(move->duration_seconds == reference->duration_seconds);
+            CHECK(move->minimum_duration_seconds == reference->minimum_duration_seconds);
+            CHECK(move->maximum_duration_seconds == reference->maximum_duration_seconds);
+        }
+    }
     CHECK(data.findDrill("sample")->motion_steps.size() == 4);
 
     CHECK(!app.startDrill("sample") && "Unknown handedness/uncalibrated: fail closed");

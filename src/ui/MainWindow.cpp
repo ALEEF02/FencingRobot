@@ -937,7 +937,9 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     auto* motion_library = new QVBoxLayout;
     motion_library->setSpacing(6);
     motion_library->addWidget(sectionLabel("BLADE MOTIONS  ·  MIN / DEFAULT / MAX (s)"));
-    auto* motion_grid = new QGridLayout;
+    auto* motion_cards = new QWidget;
+    auto* motion_grid = new QGridLayout(motion_cards);
+    motion_grid->setContentsMargins(0, 0, 0, 0);
     motion_grid->setSpacing(5);
     int movement_index = 0;
     for (const auto& movement : movements_) {
@@ -961,7 +963,13 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         motion_grid->addWidget(card, movement_index / 3, movement_index % 3);
         ++movement_index;
     }
-    motion_library->addLayout(motion_grid, 1);
+    auto* motion_scroll = new QScrollArea;
+    motion_scroll->setObjectName("motionLibrary");
+    motion_scroll->setWidgetResizable(true);
+    motion_scroll->setWidget(motion_cards);
+    motion_scroll->setMinimumHeight(3 * 44 + 2 * motion_grid->spacing());
+    motion_scroll->verticalScrollBar()->setStyleSheet("QScrollBar:vertical { width: 24px; }");
+    motion_library->addWidget(motion_scroll, 1);
     palette_layout->addLayout(motion_library, 2);
 
     auto* positioning_library = new QVBoxLayout;

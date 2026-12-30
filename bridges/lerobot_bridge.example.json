@@ -30,6 +30,15 @@
       "parry_3": "parry3",
       "parry_4": "parry4",
       "parry_5": "parry5",
+      "parry_3_to_cut_3": "parry3_to_cut3",
+      "parry_3_to_cut_4": "parry3_to_cut4",
+      "parry_3_to_cut_5": "parry3_to_cut5",
+      "parry_4_to_cut_3": "parry4_to_cut3",
+      "parry_4_to_cut_4": "parry4_to_cut4",
+      "parry_4_to_cut_5": "parry4_to_cut5",
+      "parry_5_to_cut_3": "parry5_to_cut3",
+      "parry_5_to_cut_4": "parry5_to_cut4",
+      "parry_5_to_cut_5": "parry5_to_cut5",
       "en_garde": "enguard"
     },
     "left": {
@@ -39,6 +48,15 @@
       "parry_3": "parry3_left",
       "parry_4": "parry4_left",
       "parry_5": "parry5_left",
+      "parry_3_to_cut_3": "parry3_to_cut3_left",
+      "parry_3_to_cut_4": "parry3_to_cut4_left",
+      "parry_3_to_cut_5": "parry3_to_cut5_left",
+      "parry_4_to_cut_3": "parry4_to_cut3_left",
+      "parry_4_to_cut_4": "parry4_to_cut4_left",
+      "parry_4_to_cut_5": "parry4_to_cut5_left",
+      "parry_5_to_cut_3": "parry5_to_cut3_left",
+      "parry_5_to_cut_4": "parry5_to_cut4_left",
+      "parry_5_to_cut_5": "parry5_to_cut5_left",
       "en_garde": "enguard_left"
     }
   }

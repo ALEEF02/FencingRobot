@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     adapters::DemoPowerAdapter power;
     adapters::DemoHealthAdapter health;
     adapters::DemoSafePowerAdapter safe;
-    // Keep timing scenarios independent of the installation's seven motion policies.
+    // Keep timing scenarios independent of the installation's motion policies.
     CHECK(data.saveMovement({.id = "timing_fixture", .display_name = "Timing fixture",
                              .duration_seconds = 1.5, .minimum_duration_seconds = 0.75,
                              .maximum_duration_seconds = 3.0}));
@@ -219,8 +219,13 @@ int main(int argc, char** argv) {
     horizontal->setValue(0);
     zoom->setValue(120);
     qt.processEvents();
+    auto* library = window.findChild<QScrollArea*>("motionLibrary");
+    CHECK(library);
     for (const auto& movement : app.listMovements()) {
-        const auto* card = button(QString::fromStdString(movement.display_name));
+        auto* card = button(QString::fromStdString(movement.display_name));
+        CHECK(card);
+        library->ensureWidgetVisible(card, 0, 0);
+        CHECK(card->visibleRegion().boundingRect() == card->rect());
         CHECK(fits(card) && card->text().section('\n', 1) == QString("%1 / %2 / %3")
             .arg(movement.minimum_duration_seconds).arg(movement.duration_seconds)
             .arg(movement.maximum_duration_seconds));

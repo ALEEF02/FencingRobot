@@ -9,20 +9,31 @@
 namespace fencing::application {
 namespace {
 
-const std::array<domain::MovementDefinition, 7>& initialMovementLibrary() {
-	static const std::array<domain::MovementDefinition, 7> movements{{
+domain::MovementDefinition cut(const char* id, const char* name) {
+	return {.id = id, .display_name = name, .duration_seconds = 0.9,
+	        .built_in = true, .minimum_duration_seconds = 0.5, .maximum_duration_seconds = 1.5};
+}
+
+const auto& initialMovementLibrary() {
+	static const std::array<domain::MovementDefinition, 16> movements{{
 		{.id = "parry_3", .display_name = "Parry 3", .duration_seconds = 0.4,
 		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
 		{.id = "parry_4", .display_name = "Parry 4", .duration_seconds = 0.4,
 		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
 		{.id = "parry_5", .display_name = "Parry 5", .duration_seconds = 0.4,
 		 .built_in = true, .minimum_duration_seconds = 0.25, .maximum_duration_seconds = 0.5},
-		{.id = "cut_3", .display_name = "Cut 3", .duration_seconds = 0.9,
-		 .built_in = true, .minimum_duration_seconds = 0.5, .maximum_duration_seconds = 1.5},
-		{.id = "cut_4", .display_name = "Cut 4", .duration_seconds = 0.9,
-		 .built_in = true, .minimum_duration_seconds = 0.5, .maximum_duration_seconds = 1.5},
-		{.id = "cut_5", .display_name = "Cut 5", .duration_seconds = 0.9,
-		 .built_in = true, .minimum_duration_seconds = 0.5, .maximum_duration_seconds = 1.5},
+		cut("parry_3_to_cut_3", "Parry 3 Riposte 3"),
+		cut("parry_3_to_cut_4", "Parry 3 Riposte 4"),
+		cut("parry_3_to_cut_5", "Parry 3 Riposte 5"),
+		cut("parry_4_to_cut_3", "Parry 4 Riposte 3"),
+		cut("parry_4_to_cut_4", "Parry 4 Riposte 4"),
+		cut("parry_4_to_cut_5", "Parry 4 Riposte 5"),
+		cut("parry_5_to_cut_3", "Parry 5 Riposte 3"),
+		cut("parry_5_to_cut_4", "Parry 5 Riposte 4"),
+		cut("parry_5_to_cut_5", "Parry 5 Riposte 5"),
+		cut("cut_3", "Cut 3"),
+		cut("cut_4", "Cut 4"),
+		cut("cut_5", "Cut 5"),
 		{.id = "en_garde", .display_name = "En Garde", .duration_seconds = 0.5,
 		 .built_in = true, .minimum_duration_seconds = 0.4, .maximum_duration_seconds = 0.5},
 	}};

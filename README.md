@@ -52,7 +52,7 @@ Selecting a saved drill loads it immediately. If you have unsaved changes, you c
 5. Add positioning on the lower lane. A positioning step can span multiple motions and keeps its start and duration when a motion changes.
 6. Check **Monitoring** after a completed drill for timing differences. The report identifies each affected occurrence, its scheduled and dispatched start, requested duration, elapsed time measured by the backend when available, elapsed time observed by the app, and whether the next step waited. The provisional reporting tolerance is 100 ms of unpaused drill time. A backend failure still ends the run.
 
-The default database is `fencing_robot.sqlite3` under Qt's per-user application-data directory. Pass `--database=/path/to/file.sqlite3` to choose an explicit location. A new database is seeded once with the seven built-in movements and sample drill; reopening it does not replace user data.
+The default database is `fencing_robot.sqlite3` under Qt's per-user application-data directory. Pass `--database=/path/to/file.sqlite3` to choose an explicit location. The application adds any missing built-in movements on startup, including the nine parry-to-cut combinations. It seeds the sample drill only when creating the movement library.
 
 ## LeRobot backend
 
