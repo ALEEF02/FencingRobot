@@ -9,6 +9,7 @@
 #include "adapters/safety/PlaceholderSafePowerAdapter.hpp"
 #include "core/application/FencingRobotApplication.hpp"
 #include "ui/MainWindow.hpp"
+#include "main/BridgeStartup.hpp"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -76,17 +77,15 @@ int main(int argc, char** argv) {
         if (enable_hardware) process_config.arguments.push_back("--enable-hardware");
         auto adapter = std::make_unique<fencing::adapters::LeRobotMotionAdapter>(
             std::move(process_config));
-        if (!adapter->isReady()) {
-            QMessageBox::critical(nullptr, "LeRobot bridge error",
-                                  QString::fromStdString(adapter->lastError()));
-            return 2;
-        }
+        if (!fencing::awaitBridge(*adapter, enable_hardware)) return 2;
 
         auto configuration = data->loadConfiguration();
         configuration.calibrated = adapter->isCalibrated();
         if (!data->saveConfiguration(configuration)) {
-            QMessageBox::critical(nullptr, "Database error",
-                                  "Unable to store LeRobot calibration status.");
+            QString error = "Unable to store LeRobot calibration status.";
+            if (enable_hardware)
+                error += "\n\nHold and support the arm before pressing OK. Closing will de-torque the motors.";
+            QMessageBox::critical(nullptr, "Database error", error);
             return 2;
         }
         motion = std::move(adapter);

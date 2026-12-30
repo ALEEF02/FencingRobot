@@ -77,6 +77,7 @@ class FencingRobotApplication final :
             bool reject(std::string reason, domain::CommandError error = domain::CommandError::InvalidState);
             bool accepted();
             bool reportDrillFailure(const std::string& id);
+            bool rejectDrill(std::string reason, domain::CommandError error = domain::CommandError::InvalidState);
             std::string validateDrill(const domain::Drill& drill) const;
             std::vector<domain::MovementDefinition> movements_;
 
@@ -94,6 +95,7 @@ class FencingRobotApplication final :
             bool shutdown_pending_{};
             std::string pending_drill_id_;
             std::string last_error_;
+            std::optional<domain::DrillFailure> last_drill_failure_;
             domain::CommandError command_error_{domain::CommandError::None};
             domain::ExecutionState manual_state_{domain::ExecutionState::Idle};
 };

@@ -2,6 +2,7 @@ import importlib.util
 import sys
 import types
 import unittest
+from unittest.mock import Mock, patch
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -156,6 +157,25 @@ class BridgeControllerTests(unittest.TestCase):
                 **values,
             }
         )
+
+    def test_startup_with_hardware_requires_calibration(self):
+        self.robot.arm.calibration = {}
+        with patch.object(bridge, "load_runtime", return_value=(self.robot, self.settings)), \
+                patch.object(bridge.ProtocolWriter, "emit") as emit:
+            with self.assertRaisesRegex(RuntimeError, "no valid calibration"):
+                bridge.run(Path("unused.json"), True)
+            emit.assert_called_once_with({"type": "startup", "stage": "Reading configuration"})
+
+    def test_startup_disconnects_if_arm_preparation_fails(self):
+        self.robot.connect = Mock()
+        self.robot.arm.prepare_for_motion = Mock(side_effect=RuntimeError("arm unavailable"))
+        with patch.object(bridge, "load_runtime", return_value=(self.robot, self.settings)), \
+                patch.object(bridge.ProtocolWriter, "emit") as emit:
+            with self.assertRaisesRegex(RuntimeError, "arm unavailable"):
+                bridge.run(Path("unused.json"), True)
+            self.robot.connect.assert_called_once_with(calibrate=False)
+            self.assertTrue(self.robot.disconnected)
+            self.assertEqual(emit.call_args.args[0], {"type": "startup", "stage": "Preparing robot arm"})
 
     def test_return_uses_actual_wheel_travel_and_stops_each_wheel_at_origin(self):
         self.robot.drive.encoders = {"left": 430, "right": -140}

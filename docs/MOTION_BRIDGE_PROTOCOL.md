@@ -4,7 +4,15 @@
 
 ## Startup and liveness
 
-The first bridge message is:
+The bridge may emit progress messages while importing dependencies, reading configuration, connecting to hardware and preparing the arm.
+
+```json
+{"protocol":1,"type":"startup","stage":"Loading LeRobot"}
+```
+
+Only a `ready` message completes startup. Progress messages are optional and do not reset the 15-second deadline. A hardware launch requires both `calibrated` and `hardware_enabled` to be true.
+
+A dry-run response can look like this.
 
 ```json
 {"protocol":1,"type":"ready","calibrated":true,"hardware_enabled":false}
@@ -16,7 +24,7 @@ The first bridge message is:
 {"protocol":1,"type":"heartbeat"}
 ```
 
-The C++ adapter has bounded startup, heartbeat, and shutdown timeouts. A malformed bridge message, wrong protocol version, heartbeat timeout, or child exit makes the adapter unhealthy and changes active motion and positioning channels to `failed`.
+The UI polls startup without blocking the Qt event loop. It shows the last stage, launch or exit errors and up to 16 KiB of recent standard error output on request. Logs also go to the terminal. The timing preflight, heartbeat and graceful shutdown deadlines remain 5 seconds, 3 seconds and 1 second respectively. A malformed bridge message, wrong protocol version, heartbeat timeout, or child exit makes the adapter unhealthy and changes active motion and positioning channels to `failed`.
 
 ## Requests
 

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <unordered_map>
 #include <utility>
@@ -51,7 +52,13 @@ QJsonObject describeMotion(const domain::MotionPlan& plan) {
 class LeRobotMotionAdapter::Impl {
 public:
     explicit Impl(LeRobotProcessConfig config) : config_(std::move(config)) {
-        process_.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        QObject::connect(&process_, &QProcess::readyReadStandardError, &process_, [this] {
+            const auto bytes = process_.readAllStandardError();
+            std::fwrite(bytes.constData(), 1, bytes.size(), stderr);
+            diagnostics_.append(bytes);
+            constexpr int limit = 16384;
+            if (diagnostics_.size() > limit) diagnostics_.remove(0, diagnostics_.size() - limit);
+        });
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONUNBUFFERED", "1");
         process_.setProcessEnvironment(environment);
@@ -60,23 +67,40 @@ public:
         for (const auto& argument : config_.arguments) {
             arguments.push_back(QString::fromStdString(argument));
         }
+        require_hardware_ = arguments.contains("--enable-hardware");
+        startup_deadline_ = Clock::now() + config_.startup_timeout;
         process_.start(QString::fromStdString(config_.program), arguments,
                        QIODevice::ReadWrite | QIODevice::Text);
-        if (!process_.waitForStarted(clampedMilliseconds(config_.startup_timeout))) {
-            setError("Unable to start LeRobot bridge: " + process_.errorString().toStdString());
-            return;
-        }
-
-        const auto deadline = Clock::now() + config_.startup_timeout;
-        while (!ready_ && process_.state() != QProcess::NotRunning &&
-               Clock::now() < deadline) {
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - Clock::now());
-            process_.waitForReadyRead(std::max(1, std::min(50, clampedMilliseconds(remaining))));
-            drainMessages();
-        }
-        if (!ready_ && error_.empty()) setError("LeRobot bridge did not become ready in time");
     }
+
+    Startup pollStartup() {
+        if (startup_ != Startup::Pending) return startup_;
+        if (process_.state() != QProcess::Starting) drainMessages();
+        if (!error_.empty()) {
+            startup_ = Startup::Failed;
+        } else if (process_.state() == QProcess::NotRunning) {
+            if (process_.error() == QProcess::FailedToStart) {
+                setError("Unable to start " + config_.program + ": " + process_.errorString().toStdString());
+            } else {
+                const auto reason = diagnostics_.trimmed().split('\n').last().trimmed();
+                setError("LeRobot bridge exited (code " + std::to_string(process_.exitCode()) + ")" +
+                         (reason.isEmpty() ? std::string{} : ": " + reason.toStdString()));
+            }
+            startup_ = Startup::Failed;
+        } else if (ready_) {
+            stage_ = "Ready";
+            startup_ = Startup::Ready;
+        } else if (Clock::now() >= startup_deadline_) {
+            setError("LeRobot did not report ready within " +
+                     QString::number(config_.startup_timeout.count() / 1000.0).toStdString() + " seconds.");
+            startup_ = Startup::Failed;
+        }
+        if (startup_ == Startup::Failed) ready_ = false;
+        return startup_;
+    }
+    std::string stage() const { return stage_; }
+    std::string diagnostics() const { return diagnostics_.toStdString(); }
+    bool processRunning() const { return process_.state() != QProcess::NotRunning; }
 
     ~Impl() {
         if (process_.state() == QProcess::NotRunning) return;
@@ -103,7 +127,7 @@ public:
             timing_id_.clear();
             return error_;
         }
-        timing_deadline_ = Clock::now() + config_.startup_timeout;
+        timing_deadline_ = Clock::now() + config_.preflight_timeout;
         return std::nullopt;
     }
 
@@ -258,8 +282,7 @@ private:
     }
 
     void drainMessages() {
-        // QProcess is polled by the application's existing tick loop, so the
-        // adapter does not depend on Qt signals or an event-loop callback.
+        // Also drain pending bytes when polled outside the UI event loop.
         process_.waitForReadyRead(0);
         while (process_.canReadLine()) {
             const QByteArray line = process_.readLine().trimmed();
@@ -276,14 +299,24 @@ private:
     }
 
     void handleMessage(const QJsonObject& message) {
+        if (startup_ == Startup::Pending && !error_.empty()) return;
         if (message.value("protocol").toInt() != kProtocolVersion) {
             failActive("Unsupported LeRobot bridge protocol version");
             ready_ = false;
             return;
         }
         const QString type = message.value("type").toString();
+        if (type == "startup") {
+            stage_ = message.value("stage").toString().toStdString();
+            return;
+        }
         if (type == "ready") {
             calibrated_ = message.value("calibrated").toBool();
+            if (require_hardware_ && (!calibrated_ || !message.value("hardware_enabled").toBool())) {
+                setError(calibrated_ ? "LeRobot did not enable the requested hardware"
+                                     : "No valid arm calibration was found");
+                return;
+            }
             ready_ = true;
             error_.clear();
             last_heartbeat_ = Clock::now();
@@ -353,6 +386,11 @@ private:
     void setError(std::string reason) { error_ = std::move(reason); }
 
     LeRobotProcessConfig config_;
+    Startup startup_{Startup::Pending};
+    Clock::time_point startup_deadline_{};
+    bool require_hardware_{};
+    std::string stage_{"Starting Python environment"};
+    QByteArray diagnostics_;
     QProcess process_;
     bool ready_{};
     bool calibrated_{};
@@ -420,6 +458,10 @@ bool LeRobotMotionAdapter::commandManualRotation(double) {
     return false;
 }
 
+LeRobotMotionAdapter::Startup LeRobotMotionAdapter::pollStartup() { return implementation_->pollStartup(); }
+std::string LeRobotMotionAdapter::startupStage() const { return implementation_->stage(); }
+std::string LeRobotMotionAdapter::diagnostics() const { return implementation_->diagnostics(); }
+bool LeRobotMotionAdapter::processRunning() const { return implementation_->processRunning(); }
 bool LeRobotMotionAdapter::isReady() const { return implementation_->ready(); }
 bool LeRobotMotionAdapter::isCalibrated() const { return implementation_->calibrated(); }
 std::string LeRobotMotionAdapter::lastError() const { return implementation_->error(); }

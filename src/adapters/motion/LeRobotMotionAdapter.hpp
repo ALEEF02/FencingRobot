@@ -12,7 +12,8 @@ namespace fencing::adapters {
 struct LeRobotProcessConfig {
     std::string program;
     std::vector<std::string> arguments;
-    std::chrono::milliseconds startup_timeout{5000};
+    std::chrono::milliseconds startup_timeout{15000};
+    std::chrono::milliseconds preflight_timeout{5000};
     std::chrono::milliseconds heartbeat_timeout{3000};
     std::chrono::milliseconds shutdown_timeout{1000};
 };
@@ -39,6 +40,11 @@ public:
     bool returnToOrigin() override;
     bool commandManualRotation(double degrees) override;
 
+    enum class Startup { Pending, Ready, Failed };
+    Startup pollStartup();
+    std::string startupStage() const;
+    std::string diagnostics() const;
+    bool processRunning() const;
     bool isReady() const;
     bool isCalibrated() const;
     std::string lastError() const override;

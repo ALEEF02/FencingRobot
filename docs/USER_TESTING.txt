@@ -42,3 +42,4 @@ User testing
 		Investigating Cut 4 speed
 			With the CLI, the move is from t+4.25s to t+~5.14s, wiggling until ~t+9s
 			With the drill, the move is from t+23.19s to t+~24.35s, wiggling until X
+			Fixed by changing `max_relative_target` in the lerobot bridge config

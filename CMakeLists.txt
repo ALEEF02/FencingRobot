@@ -49,6 +49,8 @@ if(FENCING_BUILD_UI)
         target_link_libraries(fencing_remote_adapter PUBLIC fencing_core Qt6::Network Qt6::HttpServer)
         add_executable(fencing_robot_ui
             src/main/main.cpp
+            src/main/BridgeStartup.cpp
+            src/ui/Dialogs.cpp
             src/ui/MainWindow.cpp
         )
         target_link_libraries(fencing_robot_ui PRIVATE
@@ -75,7 +77,7 @@ if(FENCING_BUILD_TESTS)
         add_test(NAME remote_tests COMMAND fencing_remote_tests)
         set_tests_properties(remote_tests PROPERTIES TIMEOUT 25)
         find_package(Qt6 REQUIRED COMPONENTS Test)
-        add_executable(fencing_composer_tests tests/ComposerTests.cpp src/ui/MainWindow.cpp)
+        add_executable(fencing_composer_tests tests/ComposerTests.cpp src/ui/MainWindow.cpp src/ui/Dialogs.cpp)
         target_link_libraries(fencing_composer_tests PRIVATE fencing_adapters Qt6::Widgets Qt6::Test)
         add_test(NAME composer_tests COMMAND fencing_composer_tests -platform offscreen)
         set_tests_properties(composer_tests PROPERTIES TIMEOUT 20)
@@ -84,6 +86,13 @@ if(FENCING_BUILD_TESTS)
     if(Qt6Core_FOUND)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
+            if(TARGET fencing_robot_ui)
+                add_executable(fencing_startup_tests tests/StartupTests.cpp src/main/BridgeStartup.cpp src/ui/Dialogs.cpp)
+                target_link_libraries(fencing_startup_tests PRIVATE fencing_lerobot_adapter Qt6::Widgets)
+                add_test(NAME startup_tests COMMAND fencing_startup_tests -platform offscreen
+                    "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_lerobot_bridge.py")
+                set_tests_properties(startup_tests PROPERTIES TIMEOUT 12)
+            endif()
             add_executable(fencing_motion_adapter_tests tests/MotionAdapterTests.cpp)
             target_link_libraries(fencing_motion_adapter_tests PRIVATE fencing_lerobot_adapter fencing_adapters Qt6::Core)
             target_compile_definitions(fencing_motion_adapter_tests PRIVATE

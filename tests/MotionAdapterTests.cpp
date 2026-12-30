@@ -28,6 +28,7 @@ fencing::adapters::LeRobotProcessConfig configFor(
         .program = FENCING_TEST_PYTHON,
         .arguments = {FENCING_FAKE_BRIDGE, "--mode", mode},
         .startup_timeout = std::chrono::milliseconds(1000),
+        .preflight_timeout = std::chrono::milliseconds(1000),
         .heartbeat_timeout = heartbeat_timeout,
         .shutdown_timeout = std::chrono::milliseconds(300),
     };
@@ -65,12 +66,53 @@ std::optional<std::string> waitForTiming(fencing::adapters::LeRobotMotionAdapter
     return std::nullopt;
 }
 
+bool waitForStartup(fencing::adapters::LeRobotMotionAdapter& adapter) {
+    while (adapter.pollStartup() == fencing::adapters::LeRobotMotionAdapter::Startup::Pending) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return adapter.isReady();
+}
+
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     using namespace fencing;
 
     {
+        auto config = configFor("cold-start");
+        config.startup_timeout = adapters::LeRobotProcessConfig{}.startup_timeout;
+        adapters::LeRobotMotionAdapter adapter(config);
+        CHECK(!adapter.isReady());
+        CHECK(waitForStartup(adapter));
+    }
+    {
+        auto config = configFor();
+        config.arguments.push_back("--enable-hardware");
+        adapters::LeRobotMotionAdapter adapter(config);
+        CHECK(!waitForStartup(adapter));
+        CHECK(adapter.lastError().find("did not enable") != std::string::npos);
+    }
+    for (const std::string mode : {"early-exit", "bad-start", "timeout", "missing"}) {
+        auto config = configFor(mode);
+        if (mode == "missing") config.program = "nonexistent-lerobot-launcher";
+        adapters::LeRobotMotionAdapter adapter(config);
+        CHECK(!waitForStartup(adapter));
+        const auto reason = adapter.lastError();
+        if (mode == "early-exit") {
+            CHECK(reason.find("code 3") != std::string::npos);
+            CHECK(reason.find("Permission denied") != std::string::npos);
+        } else if (mode == "bad-start") {
+            CHECK(reason.find("Malformed JSON") != std::string::npos);
+        } else if (mode == "missing") {
+            CHECK(reason.find("Unable to start") != std::string::npos);
+        } else {
+            CHECK(adapter.startupStage() == "Loading LeRobot");
+            CHECK(reason.find("within 1 seconds") != std::string::npos);
+        }
+    }
+    {
         adapters::LeRobotMotionAdapter adapter(configFor());
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.isReady());
         CHECK(adapter.isCalibrated());
         auto invalid = testPlan();
@@ -108,12 +150,14 @@ int main(int argc, char** argv) {
 
     {
         adapters::LeRobotMotionAdapter adapter(configFor("reject-manual"));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.commandManualAxialMovement(-0.1));
         CHECK(waitForTerminal([&] { return adapter.pollManualFeedback().state; }) ==
               domain::ExecutionState::Failed);
     }
     {
         adapters::LeRobotMotionAdapter adapter(configFor("slow-timing"));
+        CHECK(waitForStartup(adapter));
         auto invalid = testPlan();
         invalid.requested_duration_seconds = 0;
         CHECK(!adapter.checkTiming({invalid}));
@@ -123,12 +167,14 @@ int main(int argc, char** argv) {
     }
     {
         adapters::LeRobotMotionAdapter adapter(configFor("no-timing-reply"));
+        CHECK(waitForStartup(adapter));
         CHECK(!adapter.checkTiming({testPlan()}));
         CHECK(waitForTiming(adapter) == "Timed out checking the saved motion durations");
     }
     {
         using namespace std::chrono_literals;
         adapters::LeRobotMotionAdapter adapter(configFor("slow-timing"));
+        CHECK(waitForStartup(adapter));
         adapters::SimulatedCalibrationAdapter calibration;
         adapters::InMemoryRobotDataAdapter data;
         adapters::DemoPowerAdapter power;
@@ -179,6 +225,7 @@ int main(int argc, char** argv) {
     }
     for (const std::string mode : {"reject-positioning", "fail-motion"}) {
         adapters::LeRobotMotionAdapter adapter(configFor(mode));
+        CHECK(waitForStartup(adapter));
         adapters::SimulatedCalibrationAdapter calibration;
         adapters::InMemoryRobotDataAdapter data;
         adapters::DemoPowerAdapter power;
@@ -198,6 +245,10 @@ int main(int argc, char** argv) {
         core.tick(); // The orchestrator has cancelled both lanes by now.
         const auto status = core.checkRobotStatus();
         CHECK(status.command_error == domain::CommandError::BackendUnavailable);
+        CHECK(status.last_drill_failure && status.last_drill_failure->diagnostic == status.last_error);
+        CHECK(!core.pauseDrill());
+        CHECK(core.checkRobotStatus().last_error != status.last_error);
+        CHECK(core.checkRobotStatus().last_drill_failure->diagnostic == status.last_error);
         if (mode == "reject-positioning") {
             CHECK(status.last_error.find("Positioning step 1 (backward -0.3 m/s") != std::string::npos);
             CHECK(status.last_error.find("duration 1.5 s") != std::string::npos);
@@ -219,6 +270,7 @@ int main(int argc, char** argv) {
     }
     for (const auto* mode : {"legacy", "invalid-elapsed"}) {
         adapters::LeRobotMotionAdapter adapter(configFor(mode));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.start(testPlan()));
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) == domain::ExecutionState::Succeeded);
         CHECK(!adapter.pollMotionFeedback().elapsed_seconds);
@@ -226,6 +278,7 @@ int main(int argc, char** argv) {
 
     {
         adapters::LeRobotMotionAdapter adapter(configFor("stale"));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.start(testPlan()));
         CHECK(adapter.cancel());
         CHECK(adapter.start(testPlan()));
@@ -235,6 +288,7 @@ int main(int argc, char** argv) {
 
     {
         adapters::LeRobotMotionAdapter adapter(configFor("reject-motion"));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.start(testPlan()));
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) ==
               domain::ExecutionState::Failed);
@@ -243,6 +297,7 @@ int main(int argc, char** argv) {
 
     {
         adapters::LeRobotMotionAdapter adapter(configFor("malformed"));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.start(testPlan()));
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) ==
               domain::ExecutionState::Failed);
@@ -252,6 +307,7 @@ int main(int argc, char** argv) {
 
     {
         adapters::LeRobotMotionAdapter adapter(configFor("exit-on-start"));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.start(testPlan()));
         CHECK(waitForTerminal([&] { return adapter.pollMotion(); }) ==
               domain::ExecutionState::Failed);
@@ -261,6 +317,7 @@ int main(int argc, char** argv) {
     {
         adapters::LeRobotMotionAdapter adapter(
             configFor("no-heartbeat", std::chrono::milliseconds(60)));
+        CHECK(waitForStartup(adapter));
         CHECK(adapter.isReady());
         CHECK(adapter.start(testPlan()));
         std::this_thread::sleep_for(std::chrono::milliseconds(90));

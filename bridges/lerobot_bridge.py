@@ -16,12 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+# Imports can dominate the first launch after a reboot.
+PROTOCOL_VERSION = 1
+if __name__ == "__main__":
+    print(json.dumps({"protocol": PROTOCOL_VERSION, "type": "startup", "stage": "Loading LeRobot"}), flush=True)
+
 import draccus
 
 from lerobot.robots.fencing_robot import FencingRobot, FencingRobotConfig
 from lerobot.robots.fencing_robot.session import MoveSettings, prepare_move
 
-PROTOCOL_VERSION = 1
 logger = logging.getLogger("fencing-bridge")
 
 
@@ -562,16 +566,23 @@ def load_runtime(path: Path) -> tuple[FencingRobot, RuntimeSettings]:
 
 def run(config_path: Path, enable_hardware: bool) -> None:
     writer = ProtocolWriter()
+    writer.emit({"type": "startup", "stage": "Reading configuration"})
     robot, settings = load_runtime(config_path)
     logger.info("Loaded %s: counts_per_metre=%g, robot.drive.max_speed=%s counts/s",
                 config_path, settings.counts_per_metre, robot.config.drive.max_speed)
     calibrated = bool(robot.arm.calibration)
     hardware_enabled = enable_hardware and calibrated
     if enable_hardware and not calibrated:
-        logger.error("Hardware was requested, but the configured arm has no valid calibration")
+        raise RuntimeError("Hardware was requested, but the configured arm has no valid calibration")
     if hardware_enabled:
+        writer.emit({"type": "startup", "stage": "Connecting to hardware"})
         robot.connect(calibrate=False)
-        robot.arm.prepare_for_motion()
+        try:
+            writer.emit({"type": "startup", "stage": "Preparing robot arm"})
+            robot.arm.prepare_for_motion()
+        except BaseException:
+            robot.disconnect()
+            raise
 
     controller = BridgeController(robot, settings, hardware_enabled, writer.emit)
     requests: queue.SimpleQueue = queue.SimpleQueue()

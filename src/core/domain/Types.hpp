@@ -116,6 +116,12 @@ struct HealthSnapshot {
     std::vector<std::string> faults;
 };
 
+struct DrillFailure {
+    std::size_t sequence{};
+    std::size_t run_number{};
+    std::string diagnostic;
+};
+
 struct RobotStatus {
     DrillState drill_state{DrillState::Idle};
     PowerSnapshot power;
@@ -126,6 +132,7 @@ struct RobotStatus {
     std::vector<TimingWarning> timing_warnings;
     ExecutionState manual_state{ExecutionState::Idle};
     CommandError command_error{CommandError::None};
+    std::optional<DrillFailure> last_drill_failure;
 };
 
 } // namespace fencing::domain

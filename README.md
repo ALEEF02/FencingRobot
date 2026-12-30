@@ -41,6 +41,10 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 
 The composer fits a 1024×600 display. Use **Zoom** above the timeline to change the time scale of both lanes from 40% to 300%. Zoom leaves drill timings and the 0.05-second drag grid unchanged. Hover over a narrow block to see its full name, start time, and duration.
 
+**New** creates an **Unnamed drill** immediately. Use **Rename** to edit its name with the built-in keyboard. **Apply** changes the draft and **Cancel** leaves it alone. Numeric fields open a keypad with a decimal point and a sign key for signed values. A physical keyboard works in both editors.
+
+Tap a card to append it to its lane, or drag it to place it at a specific time. The preview shows the snapped start time and highlights the target lane. Green means the step fits. Red means the spot is unavailable. Release outside the timeline to cancel. Leave gaps for pauses in that lane.
+
 Press and hold a timeline step or right-click it to open its menu. Lift your finger, then tap **Remove step** to delete it. Motion steps also offer **Edit duration**. To move or resize a step, start dragging immediately.
 
 Selecting a saved drill loads it immediately. If you have unsaved changes, you can save them, discard them, or cancel the switch. **Undo changes** restores the saved name and both timeline lanes, or clears a new draft. **Delete drill** asks for confirmation and leaves the composer blank so you can choose the next drill explicitly.
@@ -50,7 +54,7 @@ Selecting a saved drill loads it immediately. If you have unsaved changes, you c
 3. Open **Drills**, select a saved drill and click **Start**.
 4. Click or drag a motion onto the upper lane. Each card shows its minimum, default, and maximum duration. Drag either edge or double-click a block to edit that occurrence. **Save and start selected drill** saves the edited version before starting simulation.
 5. Add positioning on the lower lane. A positioning step can span multiple motions and keeps its start and duration when a motion changes.
-6. Check **Monitoring** after a completed drill for timing differences. The report identifies each affected occurrence, its scheduled and dispatched start, requested duration, elapsed time measured by the backend when available, elapsed time observed by the app, and whether the next step waited. The provisional reporting tolerance is 100 ms of unpaused drill time. A backend failure still ends the run.
+6. Tap a red failure banner or an amber timing banner for details. Use **×** to dismiss the banner, or start another drill directly. **Mute for this session** suppresses timing banners until the application reopens. Failures remain visible. **Monitor** retains the latest failure and timing report. The report identifies each affected occurrence, its scheduled and dispatched start, requested duration, elapsed time measured by the backend when available, elapsed time observed by the app, and whether the next step waited. The provisional reporting tolerance is 100 ms of unpaused drill time. A backend failure still ends the run.
 
 The default database is `fencing_robot.sqlite3` under Qt's per-user application-data directory. Pass `--database=/path/to/file.sqlite3` to choose an explicit location. The application adds any missing built-in movements on startup, including the nine parry-to-cut combinations. It seeds the sample drill only when creating the movement library.
 
@@ -64,6 +68,8 @@ Install `uv` and prepare the local `lerobot-fencing` environment first. Copy `bu
 - counts_per_metre
 - drive.max_speed
 - all movement aliases
+
+The loading screen shows the bridge stage and elapsed time. Allow up to 15 seconds for the bridge to report ready. If it fails, use **Show diagnostics** to view the recent bridge log, then press **OK** to exit. If hardware may still be connected, support the arm and confirm shutdown. When hardware was requested, missing calibration or a dry-run response fails startup.
 
 ### Start in dry-run mode
 Dry-run is the default: it loads the real LeRobot configuration and saved motions, validates commands and timing, but does not connect to hardware.
@@ -149,7 +155,6 @@ tests/                             # core, SQLite, adapter, and bridge tests
 - [ ] The LeRobot integration has automated fake-device and dry bridge tests, but no automated test enables hardware. Validate wheel polarity, encoder scaling, joint limits, saved movements, timeout behavior, and physical stopping independently before any live use.
 - [ ] The GUI calibration action does not calibrate LeRobot hardware.
 - [ ] The bridge checks for a calibration file but does not interactively verify calibration against the motors during startup.
-- [ ] The five-second Python startup timeout may be too short on a Pi.
 - [ ] The software emergency stop is not safety-rated.
 - [ ] Manual rotation is unavailable.
 - [ ] There is no automatic bridge reconnection.

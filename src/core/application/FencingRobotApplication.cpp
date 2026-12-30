@@ -185,16 +185,16 @@ bool FencingRobotApplication::deleteDrill(const std::string& id) {
 
 bool FencingRobotApplication::checkReadiness(std::size_t motion_count) {
 	if (!config_.calibrated || config_.handedness == domain::Handedness::Unknown)
-		return reject("Robot requires calibrated motors and valid handedness");
-	if (!health_.readHealth().healthy) return reject("Hardware health check failed");
+		return rejectDrill("Robot requires calibrated motors and valid handedness");
+	if (!health_.readHealth().healthy) return rejectDrill("Hardware health check failed");
 	const auto power = power_.readPower();
-	if (!power.valid) return reject("Power status unavailable");
+	if (!power.valid) return rejectDrill("Power status unavailable");
 	// TODO(reqSystemDrillRequiredEnergy): replace DEMO-ONLY estimate with a
 	// measured and conservative energy + peak-power model before live use.
 	// THIS SHOULD PROBABLY COME FROM A PORT/ADAPTER!
 	const double demo_estimated_joules = static_cast<double>(motion_count) * 10.0;
 	if (power.available_energy_joules < demo_estimated_joules)
-		return reject("Insufficient simulated energy");
+		return rejectDrill("Insufficient simulated energy");
 	return true;
 }
 
@@ -205,7 +205,7 @@ bool FencingRobotApplication::startDrill(const std::string& id) {
 	if (!isIdleForManualControl()) return reject("A drill, reset or manual movement is already active");
 	auto drill = data_.findDrill(id);
 	if (!drill) return reject("Drill not found");
-	if (auto issue = validateDrill(*drill); !issue.empty()) return reject(issue);
+	if (auto issue = validateDrill(*drill); !issue.empty()) return rejectDrill(issue);
 	if (!checkReadiness(drill->motion_steps.size())) return false;
 	std::vector<domain::MotionPlan> plans;
 	for (const auto& step : drill->motion_steps) {
@@ -270,7 +270,7 @@ bool FencingRobotApplication::resetDrill() {
 	}
 	if (!checkReadiness(1)) return false;
 	const auto guard = std::ranges::find(movements_, "en_garde", &domain::MovementDefinition::id);
-	if (guard == movements_.end()) return reject("En Garde is unavailable");
+	if (guard == movements_.end()) return rejectDrill("En Garde is unavailable");
 	manual_state_ = domain::ExecutionState::Idle;
 	if (!orchestrator_.reset({*guard, config_.handedness, guard->duration_seconds}))
 		return reportDrillFailure(last_drill_id_);
@@ -343,7 +343,8 @@ bool FencingRobotApplication::calibrateRobot() {
 domain::RobotConfiguration FencingRobotApplication::configuration() const { return config_; }
 domain::RobotStatus FencingRobotApplication::checkRobotStatus() const {
 	return {drillState(), power_.readPower(), health_.readHealth(), config_, last_error_,
-			orchestrator_.runNumber(), orchestrator_.completedWarnings(), manual_state_, command_error_};
+			orchestrator_.runNumber(), orchestrator_.completedWarnings(), manual_state_, command_error_,
+			last_drill_failure_};
 }
 bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& movement) {
 	// TODO(reqFunctionalCreateMoves): implement range, collision, start/end,
@@ -351,10 +352,18 @@ bool FencingRobotApplication::saveMovement(const domain::MovementDefinition& mov
 	(void)movement;
 	return reject("Movement authoring not implemented (Could requirement)");
 }
+bool FencingRobotApplication::rejectDrill(std::string reason, domain::CommandError error) {
+	// A rejected preflight may never get a playback run number. Keep it distinct
+	// from both earlier attempts and unrelated remote command responses.
+	const auto sequence = last_drill_failure_ ? last_drill_failure_->sequence + 1 : 1;
+	last_drill_failure_ = domain::DrillFailure{sequence, orchestrator_.runNumber(), reason};
+	return reject(std::move(reason), error);
+}
+
 bool FencingRobotApplication::reportDrillFailure(const std::string& id) {
 	const auto& reason = orchestrator_.failureReason();
 	std::cerr << "Drill " << id << " failed: " << reason << '\n';
-	return reject(reason.empty() ? "Motion backend rejected drill" : reason,
+	return rejectDrill(reason.empty() ? "Motion backend rejected drill" : reason,
 	              domain::CommandError::BackendUnavailable);
 }
 

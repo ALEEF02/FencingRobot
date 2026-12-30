@@ -1,11 +1,13 @@
 #include "ui/MainWindow.hpp"
+#include "ui/Dialogs.hpp"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDateTime>
-#include <QDoubleSpinBox>
+#include <QDialog>
+#include <QPlainTextEdit>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -16,10 +18,9 @@
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QKeyEvent>
-#include <QInputDialog>
 #include <QToolTip>
+#include <QTouchEvent>
 #include <QLabel>
-#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -59,14 +60,55 @@ class PaletteButton final : public QPushButton {
 public:
     using PayloadProvider = std::function<QString()>;
 
-    PaletteButton(QString text, PayloadProvider payload, QWidget* parent = nullptr)
-        : QPushButton(std::move(text), parent), payload_(std::move(payload)) {
+    using TouchHandler = std::function<void(const QString&, QPoint, bool)>;
+
+    PaletteButton(QString text, PayloadProvider payload, TouchHandler touch)
+        : QPushButton(std::move(text)), payload_(std::move(payload)), touch_(std::move(touch)) {
+        setAttribute(Qt::WA_AcceptTouchEvents);
         setCursor(Qt::OpenHandCursor);
         setMinimumHeight(44);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
 
 protected:
+    // On Wayland a native mouse drag initiated by a synthesized touch event
+    // can lose the release. Keep touch placement entirely inside the composer.
+    bool event(QEvent* event) override {
+        const auto type = event->type();
+        if (type == QEvent::TouchCancel || type == QEvent::WindowDeactivate) {
+            if (placing_) touch_({}, {}, false);
+            placing_ = false;
+            setDown(false);
+        }
+        if (type != QEvent::TouchBegin && type != QEvent::TouchUpdate && type != QEvent::TouchEnd)
+            return QPushButton::event(event);
+        auto* touch = static_cast<QTouchEvent*>(event);
+        touch->accept();
+        if (touch->points().size() != 1) {
+            if (placing_) touch_({}, {}, false);
+            placing_ = false;
+            setDown(false);
+            return true;
+        }
+        const QPoint global = touch->points().front().globalPosition().toPoint();
+        if (type == QEvent::TouchBegin) {
+            touch_origin_ = global;
+            setDown(true);
+            return true;
+        }
+        if (!isDown() && !placing_) return true;
+        const bool finished = type == QEvent::TouchEnd;
+        if (placing_ || (global - touch_origin_).manhattanLength() >= QApplication::startDragDistance()) {
+            placing_ = !finished;
+            setDown(false);
+            touch_(payload_(), global, finished);
+        } else if (finished) {
+            setDown(false);
+            if (rect().contains(mapFromGlobal(global))) click();
+        }
+        return true;
+    }
+
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() == Qt::LeftButton) drag_origin_ = event->position().toPoint();
         QPushButton::mousePressEvent(event);
@@ -85,12 +127,17 @@ protected:
         auto* drag = new QDrag(this);
         drag->setMimeData(mime);
         setCursor(Qt::ClosedHandCursor);
+        setDown(false);
         drag->exec(Qt::CopyAction);
+        drag->deleteLater();
         setCursor(Qt::OpenHandCursor);
     }
 
 private:
     PayloadProvider payload_;
+    TouchHandler touch_;
+    QPoint touch_origin_;
+    bool placing_{};
     QPoint drag_origin_;
 };
 
@@ -117,6 +164,21 @@ QString movementLabel(const std::string& movement_id) {
     label.replace('_', ' ');
     if (!label.isEmpty()) label[0] = label[0].toUpper();
     return label;
+}
+
+QString failureSummary(const QString& error) {
+    static const QRegularExpression step("(Motion|Positioning) step [0-9]+");
+    auto prefix = step.match(error).captured();
+    if (prefix.isEmpty()) prefix = error.startsWith("Reset") ? "Reset" : "Drill";
+    if (error.contains("exceeds the drive limit") || error.contains("drive limit exceeded"))
+        return prefix + " failed · Lower the base speed";
+    if (error.contains("rounds to zero")) return prefix + " failed · Base speed is too low";
+    if (error.contains("did not reach its saved target")) return prefix + " failed · Arm missed its target";
+    if (error.contains("calibrat", Qt::CaseInsensitive)) return "Check calibration and handedness";
+    if (error.contains("-hand alias") || error.contains("No such file"))
+        return prefix + " failed · Check the saved movement";
+    if (error.contains("bridge", Qt::CaseInsensitive)) return prefix + " failed · Check the bridge";
+    return prefix + " failed";
 }
 
 bool sameTimeline(const domain::Drill& left, const domain::Drill& right) {
@@ -168,7 +230,12 @@ public:
         });
     }
 
+    void touchPlacement(const QString& payload, QPoint global, bool finished) {
+        place(payload, mapFromGlobal(global), finished);
+    }
+
     void setDraft(domain::Drill* draft) {
+        placement_.reset();
         draft_ = draft;
         step_menu_.hide();
         selected_.reset();
@@ -283,10 +350,10 @@ protected:
 
         const QRect visible = visibleRegion().boundingRect();
         if (draft_->motion_steps.empty()) {
-            drawEmptyHint(painter, motion_lane.intersected(visible), "Drag blade motions here");
+            drawEmptyHint(painter, motion_lane.intersected(visible), "Drag a motion here · Drag the ends to resize");
         }
         if (draft_->positioning_steps.empty()) {
-            drawEmptyHint(painter, positioning_lane.intersected(visible), "Drag forward or backward positioning here");
+            drawEmptyHint(painter, positioning_lane.intersected(visible), "Drag a base step here · Hold a step for options");
         }
 
         for (std::size_t index = 0; index < draft_->motion_steps.size(); ++index) {
@@ -319,6 +386,22 @@ protected:
                           .arg(distance, 0, 'f', 1),
                       true, selected);
         }
+        if (placement_) {
+            const auto& p = *placement_;
+            const auto lane = (p.positioning ? positioning_lane : motion_lane).intersected(visible);
+            const auto block = blockRect(p.positioning, p.start, p.duration);
+            const QColor accent(p.valid ? "#60dfac" : "#ff808a");
+            painter.fillRect(lane, QColor(accent.red(), accent.green(), accent.blue(), 24));
+            painter.setPen(QPen(accent, 2));
+            painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 100));
+            painter.drawRoundedRect(block, 5, 5);
+            const QString text = QString("%1 · %2 s").arg(p.valid ? "Place" : "Unavailable").arg(p.start, 0, 'f', 2);
+            const int x = std::clamp(qRound(block.left()), lane.left(), std::max(lane.left(), lane.right() - 158));
+            QRect tag(x, 0, 158, rulerHeight());
+            painter.fillRect(tag, accent);
+            painter.setPen(QColor("#101217"));
+            painter.drawText(tag, Qt::AlignCenter, text);
+        }
     }
 
     void dragEnterEvent(QDragEnterEvent* event) override {
@@ -327,29 +410,53 @@ protected:
         }
     }
 
-    void dropEvent(QDropEvent* event) override {
-        if (!drop_handler_) return;
-        const QString payload =
-            QString::fromUtf8(event->mimeData()->data(kTimelineMimeType));
-        const QStringList parts = payload.split('|');
-        if (parts.isEmpty()) return;
-
-        const double raw_time =
-            std::max(0.0, (event->position().x() - labelWidth()) / pixelsPerSecond());
-        const double start_time = snapTime(raw_time);
-
-        bool accepted = false;
-        if (parts[0] == "motion" && parts.size() == 2) {
-            accepted = drop_handler_(false, parts[1], 0.0, 0.0, start_time);
-        } else if (parts[0] == "positioning" && parts.size() == 2) {
-            accepted = drop_handler_(true, {}, parts[1].toDouble(),
-                                     kDefaultPositioningDurationSeconds, start_time);
-        }
-
-        if (accepted) {
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (event->mimeData()->hasFormat(kTimelineMimeType)) {
+            place(QString::fromUtf8(event->mimeData()->data(kTimelineMimeType)), event->position(), false);
             event->acceptProposedAction();
-            update();
         }
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent*) override {
+        placement_.reset();
+        update();
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        if (place(QString::fromUtf8(event->mimeData()->data(kTimelineMimeType)), event->position(), true))
+            event->acceptProposedAction();
+    }
+
+    struct Placement {
+        bool positioning{};
+        double start{};
+        double duration{};
+        bool valid{};
+    };
+    std::optional<Placement> placement_;
+
+    bool place(const QString& payload, QPointF point, bool finished) {
+        placement_.reset();
+        update();
+        if (!draft_ || !drop_handler_ || !visibleRegion().contains(point.toPoint())) return false;
+        const auto parts = payload.split('|');
+        if (parts.size() != 2) return false;
+        const double start = snapTime(std::max(0.0, (point.x() - labelWidth()) / pixelsPerSecond()));
+        Placement p{.start = start};
+        double speed = 0;
+        if (parts[0] == "motion") {
+            const auto* movement = movement_lookup_(parts[1].toStdString());
+            if (!movement) return false;
+            p.duration = movement->duration_seconds;
+            p.valid = drills_.validateStep(*draft_, domain::MotionStep{movement->id, start, p.duration}).empty();
+        } else if (parts[0] == "positioning") {
+            speed = parts[1].toDouble();
+            p.positioning = true;
+            p.duration = kDefaultPositioningDurationSeconds;
+            p.valid = drills_.validateStep(*draft_, domain::PositioningStep{start, speed, p.duration}).empty();
+        } else return false;
+        if (!finished) placement_ = p;
+        return finished && p.valid && drop_handler_(p.positioning, parts[1], speed, p.duration, start);
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -615,10 +722,9 @@ private:
             QMessageBox::information(this, "Edit duration", "Move the step to make room for its minimum duration.");
             return;
         }
-        bool accepted = false;
-        const double value = QInputDialog::getDouble(this, "Edit duration", "Duration in seconds",
-            std::clamp(duration, minimum, maximum), minimum, maximum, 3, &accepted);
-        if (accepted && edit_handler_) edit_handler_(selection.positioning, selection.index, start, value);
+        const auto value = editNumber(this, "Edit duration", "s", std::clamp(duration, minimum, maximum),
+                                      minimum, maximum, 3);
+        if (value && edit_handler_) edit_handler_(selection.positioning, selection.index, start, *value);
     }
 
     QString resizeLimitLabel(const Selection& selection, double desired, double minimum, double maximum) const {
@@ -822,10 +928,10 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         QPushButton[role]:disabled { color: #858C99; background: #1C2028; border-color: #303540; }
         QMenu#stepMenu::item { padding: 13px 20px; }
         QMenu#stepMenu::item:selected { background: #343A46; color: #F4D374; }
-        QLineEdit, QComboBox, QDoubleSpinBox { background: #11151B; color: #EDF0F4;
+        QLineEdit, QComboBox { background: #11151B; color: #EDF0F4;
             border: 1px solid #3A414E; border-radius: 7px; padding: 9px 11px;
             min-height: 20px; selection-background-color: #6B592D; }
-        QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus { border: 2px solid #F0C85A; }
+        QLineEdit:focus, QComboBox:focus { border: 2px solid #F0C85A; }
         QComboBox QAbstractItemView { background: #1B1F27; color: #E8EBF0;
             selection-background-color: #343A46; border: 1px solid #444C59; }
         QScrollArea { border: 0; background: transparent; }
@@ -885,7 +991,43 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     root_layout->addWidget(sidebar);
 
     pages_ = new QStackedWidget;
-    root_layout->addWidget(pages_, 1);
+    auto* content = new QVBoxLayout;
+    content->setSpacing(0);
+    composer_header_ = new QWidget;
+    auto* title_row = new QHBoxLayout(composer_header_);
+    title_row->setContentsMargins(14, 5, 14, 0);
+    draft_title_ = new QLabel;
+    draft_title_->setObjectName("pageTitle");
+    draft_title_->setAccessibleName("Drill name");
+    draft_title_->setTextFormat(Qt::PlainText);
+    draft_title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    title_row->addWidget(draft_title_, 1);
+    backend_ = new QWidget;
+    auto* backend_row = new QHBoxLayout(backend_);
+    backend_row->setContentsMargins(0, 0, 0, 0);
+    backend_row->addWidget(sectionLabel("BACKEND"));
+    auto* backend_badge = new QLabel(backend_label.toUpper());
+    backend_badge->setObjectName("stateBadge");
+    backend_row->addWidget(backend_badge);
+    title_row->addWidget(backend_);
+
+    banner_ = new QWidget;
+    auto* notice = new QHBoxLayout(banner_);
+    notice->setContentsMargins(0, 0, 0, 0);
+    banner_button_ = actionButton({});
+    banner_button_->setObjectName("drillNotice");
+    banner_button_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto* dismiss = actionButton("×");
+    dismiss->setAccessibleName("Dismiss notification");
+    notice->addWidget(banner_button_, 1);
+    notice->addWidget(dismiss);
+    connect(dismiss, &QPushButton::clicked, this, &MainWindow::hideNotice);
+    connect(banner_button_, &QPushButton::clicked, this, &MainWindow::openNotice);
+    banner_->hide();
+    title_row->addWidget(banner_, 3);
+    content->addWidget(composer_header_);
+    content->addWidget(pages_, 1);
+    root_layout->addLayout(content, 1);
 
     // Drill editor page -----------------------------------------------------
     auto* drill_page = new QWidget;
@@ -893,22 +1035,8 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     drill_layout->setContentsMargins(14, 6, 14, 6);
     drill_layout->setSpacing(5);
 
-    auto* title_row = new QHBoxLayout;
-    auto* title_stack = new QVBoxLayout;
-    auto* title = new QLabel("Drill composer");
-    title->setObjectName("pageTitle");
-    title_stack->addWidget(title);
-    title_row->addLayout(title_stack, 1);
-    title_row->addWidget(sectionLabel("BACKEND"));
-    auto* backend_badge = new QLabel(backend_label.toUpper());
-    backend_badge->setObjectName("stateBadge");
-    title_row->addWidget(backend_badge);
-    drill_layout->addLayout(title_row);
-
     auto* document_bar = new QHBoxLayout;
-    drill_name_ = new QLineEdit("Untitled drill");
-    drill_name_->setPlaceholderText("Drill name");
-    drill_name_->setAccessibleName("Drill name");
+    auto* rename_button = actionButton("Rename");
     saved_drills_ = new QComboBox;
     saved_drills_->setMinimumWidth(150);
     saved_drills_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -921,7 +1049,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     delete_button_ = actionButton("Delete drill", "danger");
     document_bar->addWidget(saved_drills_, 1);
     document_bar->addWidget(new_button);
-    document_bar->addWidget(drill_name_, 1);
+    document_bar->addWidget(rename_button);
     document_bar->addWidget(save_button_);
     document_bar->addWidget(undo_button_);
     document_bar->addWidget(delete_button_);
@@ -934,9 +1062,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     palette_layout->setContentsMargins(10, 8, 10, 8);
     palette_layout->setSpacing(14);
 
+    const auto place = [this](const QString& payload, QPoint global, bool finished) {
+        timeline_->touchPlacement(payload, global, finished);
+    };
     auto* motion_library = new QVBoxLayout;
     motion_library->setSpacing(6);
-    motion_library->addWidget(sectionLabel("BLADE MOTIONS  ·  MIN / DEFAULT / MAX (s)"));
+    motion_library->addWidget(sectionLabel("TAP TO APPEND · DRAG TO PLACE    |    MIN / DEFAULT / MAX (s)"));
     auto* motion_cards = new QWidget;
     auto* motion_grid = new QGridLayout(motion_cards);
     motion_grid->setContentsMargins(0, 0, 0, 0);
@@ -953,7 +1084,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
                                    .arg(movement.minimum_duration_seconds)
                                    .arg(movement.duration_seconds)
                                    .arg(movement.maximum_duration_seconds);
-        auto* card = new PaletteButton(name + "\n" + values, [id] { return "motion|" + id; });
+        auto* card = new PaletteButton(name + "\n" + values, [id] { return "motion|" + id; }, place);
         card->setProperty("role", "motionCard");
         card->setToolTip(name + "\n" + range + "\nClick to append or drag onto the timeline");
         card->setAccessibleName(name);
@@ -967,32 +1098,26 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     motion_scroll->setObjectName("motionLibrary");
     motion_scroll->setWidgetResizable(true);
     motion_scroll->setWidget(motion_cards);
-    motion_scroll->setMinimumHeight(3 * 44 + 2 * motion_grid->spacing());
+    motion_scroll->setMinimumHeight(2 * 44 + motion_grid->spacing());
     motion_scroll->verticalScrollBar()->setStyleSheet("QScrollBar:vertical { width: 24px; }");
     motion_library->addWidget(motion_scroll, 1);
     palette_layout->addLayout(motion_library, 2);
 
     auto* positioning_library = new QVBoxLayout;
     positioning_library->setSpacing(6);
-    positioning_library->addWidget(sectionLabel("POSITIONING · CLICK OR DRAG"));
-    const auto add_position_card = [this, positioning_library](const QString& name,
+    positioning_library->addWidget(sectionLabel("POSITIONING · TAP OR DRAG"));
+    const auto add_position_card = [this, positioning_library, place](const QString& name,
                                                                double direction) {
         auto* frame = new QFrame;
         frame->setProperty("role", "panel");
         auto* layout = new QGridLayout(frame);
         layout->setContentsMargins(7, 6, 7, 6);
-        auto* speed = new QDoubleSpinBox;
-        speed->setRange(0.01, 2.00);
-        speed->setValue(0.15);
-        speed->setSingleStep(0.01);
-        speed->setDecimals(2);
-        speed->setSuffix(" m/s");
-        speed->setAccessibleName(name + " speed");
+        auto* speed = new NumberButton(name + " speed", "m/s", 0.15, 0.01, 2.00, 2);
         auto* drag_button = new PaletteButton(
             name, [speed, direction] {
                 return QString("positioning|%1")
                     .arg(direction * speed->value(), 0, 'f', 3);
-            });
+            }, place);
         drag_button->setProperty("role", "positionCard");
         drag_button->setToolTip(
             "Drag to schedule, then drag either end of the timeline block to set distance");
@@ -1100,16 +1225,9 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     auto* reposition_panel = new QFrame;
     reposition_panel->setProperty("role", "panel");
     auto* reposition_form = new QFormLayout(reposition_panel);
-    auto* distance = new QDoubleSpinBox;
-    distance->setRange(-1.0, 1.0);
-    distance->setDecimals(2);
-    distance->setSingleStep(0.05);
-    distance->setSuffix(" m");
+    auto* distance = new NumberButton("Axial distance", "m", 0.0, -1.0, 1.0, 2);
     auto* move_axial = actionButton("Move axial", "primary");
-    auto* rotation = new QDoubleSpinBox;
-    rotation->setRange(-360.0, 360.0);
-    rotation->setDecimals(1);
-    rotation->setSuffix("°");
+    auto* rotation = new NumberButton("Rotation", "°", 0.0, -360.0, 360.0, 1);
     auto* rotate = actionButton("Rotate base");
     reposition_form->addRow("Axial distance", distance);
     reposition_form->addRow(QString{}, move_axial);
@@ -1168,7 +1286,12 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     configuration_layout->addStretch();
     pages_->addWidget(configuration_page);
 
-    connect(drill_name_, &QLineEdit::textChanged, this, &MainWindow::updateDraftState);
+    connect(rename_button, &QPushButton::clicked, this, [this] {
+        if (auto name = editName(this, QString::fromStdString(draft_.name))) {
+            draft_.name = name->toStdString();
+            updateDraftState();
+        }
+    });
     connect(saved_drills_, &QComboBox::currentIndexChanged, this, &MainWindow::switchDrill);
     connect(new_button, &QPushButton::clicked, this, [this] { switchDrill(-1); });
     connect(save_button_, &QPushButton::clicked, this, &MainWindow::saveDrill);
@@ -1176,10 +1299,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
     connect(delete_button_, &QPushButton::clicked, this, &MainWindow::deleteDrill);
     connect(start_button_, &QPushButton::clicked, this, [this] {
         if (draft_modified_ && !saveDrill()) return;
-        if (!control_.startCurrentDrill()) {
-            showFailure("Start drill");
-        }
-        refreshStatus();
+        runCommand(false);
     });
     connect(pause_button_, &QPushButton::clicked, this, [this] {
         if (!control_.pauseDrill()) showFailure("Pause drill");
@@ -1190,8 +1310,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         refreshStatus();
     });
     connect(reset_button, &QPushButton::clicked, this, [this] {
-        if (!control_.resetDrill()) showFailure("Reset drill");
-        refreshStatus();
+        runCommand(true);
     });
     connect(cancel_button_, &QPushButton::clicked, this, [this] {
         if (!control_.cancelDrill()) showFailure("Cancel drill");
@@ -1244,17 +1363,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     // The modal event loop continues to process remote requests.
     close_pending_ = true;
     control_.setShutdownPending(true);
-    QMessageBox warning(QMessageBox::Warning, "Close Fencing Robot",
-        "Closing the application will de-torque the arm motors. The arm may drop.",
-        QMessageBox::NoButton, this);
-    warning.setInformativeText(
-        "This dialog does not stop motion. Wait until the robot is still, then hold and support the arm before closing.");
-    auto* back = warning.addButton("Return", QMessageBox::RejectRole);
-    auto* close = warning.addButton("Close and De-torque", QMessageBox::DestructiveRole);
-    warning.setDefaultButton(back);
-    warning.setEscapeButton(back);
-    warning.exec();
-    if (warning.clickedButton() == close) {
+    if (confirmShutdown(this)) {
         event->accept();
     } else {
         control_.setShutdownPending(false);
@@ -1342,7 +1451,7 @@ double MainWindow::nextPositioningStart() const {
 
 void MainWindow::switchDrill(int index) {
     // Saving a renamed drill can reorder the list. Keep the requested drill by value.
-    auto next = index < 0 ? domain::Drill{.name = "Untitled drill"} : library_.at(index);
+    auto next = index < 0 ? domain::Drill{.name = "Unnamed drill"} : library_.at(index);
     if (draft_modified_) {
         const QSignalBlocker blocker(saved_drills_);
         saved_drills_->setCurrentIndex(saved_drills_->findData(QString::fromStdString(saved_draft_.id)));
@@ -1361,16 +1470,15 @@ void MainWindow::switchDrill(int index) {
 
 void MainWindow::restoreDraft() {
     const QSignalBlocker block_selection(saved_drills_);
-    const QSignalBlocker block_name(drill_name_);
     draft_ = saved_draft_;
     saved_drills_->setCurrentIndex(saved_drills_->findData(QString::fromStdString(draft_.id)));
-    drill_name_->setText(QString::fromStdString(draft_.name));
     refreshEditor();
 }
 
 void MainWindow::updateDraftState() {
-    draft_.name = drill_name_->text().toStdString();
     draft_modified_ = draft_.name != saved_draft_.name || !sameTimeline(draft_, saved_draft_);
+    draft_title_->setText((draft_modified_ ? "* " : "") + QString::fromStdString(draft_.name));
+    draft_title_->setToolTip(draft_title_->text());
     save_button_->setEnabled(draft_modified_);
     undo_button_->setEnabled(draft_modified_);
     delete_button_->setEnabled(!saved_draft_.id.empty());
@@ -1379,13 +1487,7 @@ void MainWindow::updateDraftState() {
 }
 
 bool MainWindow::saveDrill() {
-    const QString name = drill_name_->text().trimmed();
-    if (name.isEmpty()) {
-        QMessageBox::warning(this, "Save drill", "Enter a drill name before saving.");
-        drill_name_->setFocus();
-        return false;
-    }
-
+    const QString name = QString::fromStdString(draft_.name).trimmed();
     auto candidate = draft_;
     candidate.name = name.toStdString();
     if (candidate.id.empty()) {
@@ -1425,7 +1527,7 @@ void MainWindow::deleteDrill() {
         return;
     }
     // Do not silently make a different drill the target of a remote Start.
-    saved_draft_ = {.name = "Untitled drill"};
+    saved_draft_ = {.name = "Unnamed drill"};
     refreshSavedDrills();
     restoreDraft();
 }
@@ -1450,7 +1552,7 @@ void MainWindow::refreshEditor() {
             break;
         }
     }
-    const QString summary = QString("%1 motions  ·  %2 positionings  ·  %3s total")
+    const QString summary = QString("%1 motions · %2 base steps · %3 s   |   Leave gaps for pauses")
                                 .arg(draft_.motion_steps.size())
                                 .arg(draft_.positioning_steps.size())
                                 .arg(duration, 0, 'g', 6);
@@ -1497,7 +1599,11 @@ void MainWindow::refreshStatus() {
             .arg(domain::toString(status.manual_state))
             .arg(remote_status_)
             .arg(QString::fromStdString(status.last_error.empty() ? "None" : status.last_error)));
-    if (!status.timing_warnings.empty()) {
+    if (status.run_number != seen_run_ || status.drill_state == domain::DrillState::Starting) {
+        hideNotice();
+        seen_run_ = status.run_number;
+    }
+    if (!status.timing_warnings.empty() && reported_run_ != status.run_number) {
         QStringList rows;
         for (const auto& warning : status.timing_warnings) {
             QString row = QString("%1 %2 %3 — dispatched at %4 s (planned %5 s), requested duration %6 s, app observed %7 s")
@@ -1510,27 +1616,86 @@ void MainWindow::refreshStatus() {
             if (warning.held_next_step) row += " · next step waited";
             rows << row;
         }
-        const QString report = rows.join('\n');
-        status_->setText(status_->text() + "\n\nCOMPLETED DRILL TIMING\n" + report);
-        if (!close_pending_ && !timing_popups_muted_ && reported_run_ != status.run_number) {
-            reported_run_ = status.run_number;
-            auto* notice = new QMessageBox(QMessageBox::Warning, "Drill completed",
-                QString("%1 step(s) had timing differences.").arg(rows.size()), QMessageBox::Ok, this);
-            notice->setInformativeText("Timing details remain available in Robot monitor.");
-            notice->setDetailedText(report);
-            auto* mute = notice->addButton("Mute for this session", QMessageBox::ActionRole);
-            notice->setDefaultButton(QMessageBox::Ok);
-            notice->setEscapeButton(QMessageBox::Ok);
-            connect(mute, &QPushButton::clicked, this, [this] { timing_popups_muted_ = true; });
-            notice->setAttribute(Qt::WA_DeleteOnClose);
-            notice->show();
-        }
+        reported_run_ = status.run_number;
+        last_timing_report_ = rows.join('\n');
+        if (!timing_muted_)
+            showNotice(false, QString("Timing warning · %1 %2 affected").arg(rows.size())
+                                  .arg(rows.size() == 1 ? "step" : "steps"),
+                       last_timing_report_);
     }
+    if (!last_timing_report_.isEmpty())
+        status_->setText(status_->text() + "\n\nLAST TIMING WARNING\n" + last_timing_report_);
+    if (const auto& failure = status.last_drill_failure) {
+        const auto diagnostic = QString::fromStdString(failure->diagnostic);
+        status_->setText(status_->text() + "\n\nLAST DRILL FAILURE\n" + diagnostic);
+        if (seen_failure_ != failure->sequence && failure->run_number == status.run_number)
+            showNotice(true, failureSummary(diagnostic), diagnostic);
+        seen_failure_ = failure->sequence;
+    }
+}
+
+void MainWindow::runCommand(bool reset) {
+    const auto previous = seen_failure_;
+    const bool accepted = reset ? control_.resetDrill() : control_.startCurrentDrill();
+    refreshStatus();
+    // A refused command (for instance, no selection) is not a playback failure.
+    if (!accepted && previous == seen_failure_)
+        showNotice(true, reset ? "Cannot reset" : "Cannot start drill",
+                   QString::fromStdString(monitoring_.checkRobotStatus().last_error));
+}
+
+void MainWindow::showNotice(bool failure, const QString& summary, const QString& report) {
+    failure_notice_ = failure;
+    notice_details_ = report;
+    banner_button_->setText(summary + "   ·   Tap for details");
+    banner_button_->setStyleSheet(failure
+        ? "QPushButton { background: #862935; color: white; border-color: #e87380; }"
+        : "QPushButton { background: #f0c85a; color: #171a20; border-color: #ffe699; }");
+    backend_->hide();
+    banner_->show();
+    composer_header_->show();
+}
+
+void MainWindow::hideNotice() {
+    banner_->hide();
+    backend_->show();
+    composer_header_->setVisible(pages_->currentIndex() == 0);
+}
+
+void MainWindow::openNotice() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(failure_notice_ ? "Drill error" : "Timing warning");
+    dialog.resize(670, 360);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* heading = new QLabel(failure_notice_ ? "Drill error" : "Drill completed with timing differences");
+    heading->setObjectName("pageTitle");
+    layout->addWidget(heading);
+    auto* report = new QPlainTextEdit(notice_details_);
+    report->setReadOnly(true);
+    layout->addWidget(report);
+    auto* actions = new QHBoxLayout;
+    if (!failure_notice_) {
+        auto* mute = actionButton("Mute for this session");
+        connect(mute, &QPushButton::clicked, &dialog, [this, &dialog] {
+            timing_muted_ = true;
+            if (!failure_notice_) hideNotice();
+            dialog.accept();
+        });
+        actions->addWidget(mute);
+    }
+    auto* ok = actionButton("OK", "primary");
+    ok->setDefault(true);
+    connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+    actions->addWidget(ok);
+    layout->addLayout(actions);
+    dialog.exec();
 }
 
 void MainWindow::selectPage(int index) {
     if (index < 0 || index >= pages_->count()) return;
     pages_->setCurrentIndex(index);
+    draft_title_->setVisible(index == 0);
+    composer_header_->setVisible(index == 0 || !banner_->isHidden());
     for (int button_index = 0;
          button_index < static_cast<int>(navigation_buttons_.size()); ++button_index) {
         auto* button = navigation_buttons_[button_index];

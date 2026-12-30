@@ -38,8 +38,17 @@ def complete_later(channel, delay, request_id, elapsed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", default="normal")
+    parser.add_argument("--enable-hardware", action="store_true")  # Always report dry-run.
     args = parser.parse_args()
 
+    if args.mode == "early-exit":
+        print("Permission denied opening arm port", file=sys.stderr, flush=True)
+        return 3
+    if args.mode in ("cold-start", "timeout", "staged"):
+        emit({"type": "startup", "stage": "Loading LeRobot"})
+        time.sleep({"cold-start": 5.2, "timeout": 2.0, "staged": 0.3}[args.mode])
+    if args.mode == "bad-start":
+        print("invalid", flush=True)
     emit({"type": "ready", "calibrated": True, "hardware_enabled": False})
     threading.Thread(
         target=heartbeat_loop,
@@ -130,4 +139,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

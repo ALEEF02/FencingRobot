@@ -11,7 +11,6 @@
 
 class QComboBox;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 class QStackedWidget;
 
@@ -47,6 +46,10 @@ private:
     void updateDraftState();
     void refreshEditor();
     void refreshStatus();
+    void showNotice(bool failure, const QString& summary, const QString& report);
+    void openNotice();
+    void hideNotice();
+    void runCommand(bool reset);
     void refreshSavedDrills();
     void selectPage(int index);
     void showFailure(const QString& action);
@@ -64,7 +67,16 @@ private:
     QComboBox* saved_drills_{};
     std::vector<domain::Drill> library_;
     QComboBox* handedness_{};
-    QLineEdit* drill_name_{};
+    QWidget* composer_header_{};
+    QWidget* backend_{};
+    QLabel* draft_title_{};
+    QWidget* banner_{};
+    QPushButton* banner_button_{};
+    bool failure_notice_{};
+    QString notice_details_;
+    QString last_timing_report_;
+    std::size_t seen_failure_{};
+    std::size_t seen_run_{};
     DrillTimelineWidget* timeline_{};
     QLabel* timeline_summary_{};
     QLabel* state_badge_{};
@@ -78,7 +90,7 @@ private:
     QPushButton* undo_button_{};
     QPushButton* delete_button_{};
     bool draft_modified_{};
-    bool timing_popups_muted_{};
+    bool timing_muted_{};
     bool close_pending_{};
     std::size_t reported_run_{};
     domain::Drill draft_;
