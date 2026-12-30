@@ -982,7 +982,7 @@ MainWindow::MainWindow(ports::driving::ForManagingDrills& drills,
         auto* layout = new QGridLayout(frame);
         layout->setContentsMargins(7, 6, 7, 6);
         auto* speed = new QDoubleSpinBox;
-        speed->setRange(0.01, 0.50);
+        speed->setRange(0.01, 2.00);
         speed->setValue(0.15);
         speed->setSingleStep(0.01);
         speed->setDecimals(2);
