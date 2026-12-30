@@ -18,3 +18,27 @@ User testing
 		Tried to push it back, but the wheels were torqued
 			Remote didn't connect because he didn't enable the hotspot
 		Cut 3 failed (step 3) because the arms didn't reach it's saved target
+	12/29/26 - Colin 
+		Makes a new drill
+			Temporarily stunned by the on screen keyboard compressing the UI
+				Found the button for keyvoard top right
+			Named the drill
+			Tried to drag en garde in, failed bc no functionality, clicked after
+			Tried to adjust the forward time
+				Keyboard compresses the UI so you can't see the input
+				The PI On-screen keyboard does not have a decimal
+					Worked around the decimal in place
+			His first run failed (I know it was because he requested too fast of a speed)
+				Sees the "FAILED" in the bottom left
+					Tried to unplug the wires, I stopped him
+					Tried to click the "FAILED"
+					I directed him to to the monitor screen, saw the speed issue
+			Figured out how to remove his speed by long-clicking
+		Ran his drill
+			Engarde while forward, cut 5, engarde
+			Investigated the missed speed notification, tried to start the drill again while the box was up, but couldn't
+				Same for Nerissa once Colin was on the strip
+			Changed from cut 5 to cut 4, Nerissa starts the move
+		Investigating Cut 4 speed
+			With the CLI, the move is from t+4.25s to t+~5.14s, wiggling until ~t+9s
+			With the drill, the move is from t+23.19s to t+~24.35s, wiggling until X
